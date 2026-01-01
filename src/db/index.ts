@@ -25,15 +25,22 @@ export function initDatabase(): Database.Database {
   }
 
   const config = getConfig();
-  // Resolve database path relative to project root for consistency
-  const dbPath = path.isAbsolute(config.database.path)
-    ? config.database.path
-    : path.resolve(PROJECT_ROOT, config.database.path);
 
-  // Ensure directory exists
-  const dbDir = path.dirname(dbPath);
-  if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
+  // Handle special case of :memory: for in-memory SQLite database
+  let dbPath: string;
+  if (config.database.path === ':memory:') {
+    dbPath = ':memory:';
+  } else {
+    // Resolve database path relative to project root for consistency
+    dbPath = path.isAbsolute(config.database.path)
+      ? config.database.path
+      : path.resolve(PROJECT_ROOT, config.database.path);
+
+    // Ensure directory exists (only for file-based databases)
+    const dbDir = path.dirname(dbPath);
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
+    }
   }
 
   db = new Database(dbPath);

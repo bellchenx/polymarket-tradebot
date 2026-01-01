@@ -16,6 +16,7 @@
     "halt": "tsx src/cli/halt.ts",
     "resume": "tsx src/cli/resume.ts",
     "status": "tsx src/cli/status.ts",
+    "health": "tsx src/cli/health.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": ["polymarket", "trading", "arbitrage", "bot"],

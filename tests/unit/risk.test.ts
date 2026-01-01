@@ -28,10 +28,11 @@ describe('KRI Calculations', () => {
     initDatabase();
     clearKRIBuffers();
 
-    // Clean up orders table for isolation
+    // Clean up tables in correct order (respect foreign keys)
     const db = getDatabase();
-    db.exec('DELETE FROM fills');
-    db.exec('DELETE FROM orders');
+    db.exec('DELETE FROM fills');      // references orders
+    db.exec('DELETE FROM orders');     // references markets
+    db.exec('DELETE FROM positions');  // references markets
     db.exec('DELETE FROM markets');
   });
 
@@ -76,10 +77,10 @@ describe('KRI Calculations', () => {
       const now = Math.floor(Date.now() / 1000);
       const twoDaysAgo = now - 48 * 60 * 60;
 
-      // Insert market first (use unique ID)
+      // Insert market first with all required fields
       db.exec(`
-        INSERT OR IGNORE INTO markets (id, condition_id, token_id_yes, token_id_no)
-        VALUES ('market2', 'cond2', 'token_yes2', 'token_no2')
+        INSERT OR IGNORE INTO markets (id, condition_id, token_id_yes, token_id_no, neg_risk, active)
+        VALUES ('market2', 'cond2', 'token_yes2', 'token_no2', 0, 1)
       `);
 
       // Insert old order that should be excluded
@@ -106,10 +107,10 @@ describe('KRI Calculations', () => {
       const db = getDatabase();
       const now = Math.floor(Date.now() / 1000);
 
-      // Insert market first (use unique ID)
+      // Insert market first with all required fields
       db.exec(`
-        INSERT OR IGNORE INTO markets (id, condition_id, token_id_yes, token_id_no)
-        VALUES ('market3', 'cond3', 'token_yes3', 'token_no3')
+        INSERT OR IGNORE INTO markets (id, condition_id, token_id_yes, token_id_no, neg_risk, active)
+        VALUES ('market3', 'cond3', 'token_yes3', 'token_no3', 0, 1)
       `);
 
       // Insert orders with different fill states

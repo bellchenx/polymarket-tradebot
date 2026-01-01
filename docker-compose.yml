@@ -1,0 +1,101 @@
+# =============================================================================
+# Polymarket Trade Bot - Docker Compose
+# =============================================================================
+#
+# Usage:
+#   # Start in paper mode (default)
+#   docker compose up -d
+#
+#   # Start in live mode
+#   docker compose up -d tradebot-live
+#
+#   # View logs
+#   docker compose logs -f
+#
+#   # Stop
+#   docker compose down
+#
+#   # Check health
+#   docker compose exec tradebot pnpm run health
+#
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # Paper Trading (Safe - Default)
+  # ---------------------------------------------------------------------------
+  tradebot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: polymarket-tradebot-paper
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - MODE=paper
+      - DATABASE_PATH=/app/data/tradebot.db
+      - LOG_FILE=/app/logs/tradebot.log
+      - LOG_LEVEL=info
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["node", "dist/index.js", "--paper"]
+    healthcheck:
+      test: ["CMD", "node", "dist/cli/health.js", "--json"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Live Trading (Use with caution!)
+  # ---------------------------------------------------------------------------
+  tradebot-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: polymarket-tradebot-live
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - MODE=live
+      - DATABASE_PATH=/app/data/tradebot-live.db
+      - LOG_FILE=/app/logs/tradebot-live.log
+      - LOG_LEVEL=info
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["node", "dist/index.js"]
+    healthcheck:
+      test: ["CMD", "node", "dist/cli/health.js", "--json"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    profiles:
+      - live  # Only start when explicitly requested
+
+  # ---------------------------------------------------------------------------
+  # Dry Run Mode (Validation only)
+  # ---------------------------------------------------------------------------
+  tradebot-dry-run:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: polymarket-tradebot-dry-run
+    restart: "no"
+    env_file:
+      - .env
+    environment:
+      - MODE=dry-run
+      - DATABASE_PATH=/app/data/tradebot-dry.db
+      - LOG_FILE=/app/logs/tradebot-dry.log
+      - LOG_LEVEL=debug
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["node", "dist/index.js", "--dry-run"]
+    profiles:
+      - dry-run  # Only start when explicitly requested

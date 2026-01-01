@@ -43,11 +43,6 @@ const envSchema = z.object({
     maxConsecutiveLosses: z.number().positive().default(5),
   }),
 
-  // Notifications
-  discord: z.object({
-    webhookUrl: z.string().url().optional(),
-  }),
-
   // Logging
   logging: z.object({
     level: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
@@ -92,9 +87,6 @@ function parseEnv(): Config {
       maxOrderRate: parseFloat(process.env.RISK_MAX_ORDER_RATE ?? '10'),
       maxConsecutiveLosses: parseInt(process.env.RISK_MAX_CONSECUTIVE_LOSSES ?? '5', 10),
     },
-    discord: {
-      webhookUrl: process.env.DISCORD_WEBHOOK_URL || undefined,
-    },
     logging: {
       level: (process.env.LOG_LEVEL ?? 'info') as Config['logging']['level'],
       file: process.env.LOG_FILE || undefined,
@@ -112,6 +104,13 @@ export function getConfig(): Config {
     cachedConfig = parseEnv();
   }
   return cachedConfig;
+}
+
+/**
+ * Reset the config cache (for testing)
+ */
+export function resetConfig(): void {
+  cachedConfig = null;
 }
 
 export function validateConfig(): { valid: boolean; errors: string[] } {

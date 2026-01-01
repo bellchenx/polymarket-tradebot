@@ -200,6 +200,12 @@ export class ClobRestClient {
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
 
+        // Don't retry on non-retryable errors (4xx except 429)
+        // These errors start with "API error" instead of "Retryable error"
+        if (lastError.message.startsWith('API error')) {
+          throw lastError;
+        }
+
         if (attempt < this.retryConfig.maxRetries) {
           const delay = calculateBackoffDelay(attempt, this.retryConfig);
           this.logger.warn(
