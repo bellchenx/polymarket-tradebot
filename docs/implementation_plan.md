@@ -482,6 +482,7 @@ pnpm test -- --coverage
 
 ### Completed ✅
 - Full CLOB REST client with 40+ endpoints
+- Request parameter validation and encoding for token IDs and slugs
 - CLOB WebSocket with market/user channels
 - Gamma API for market discovery
 - EIP-712 order signing with directional rounding

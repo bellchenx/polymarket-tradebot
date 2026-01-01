@@ -123,7 +123,7 @@ export class GammaClient {
    */
   async getMarketBySlug(slug: string): Promise<GammaMarket | null> {
     try {
-      const response = await this.fetch<GammaMarket>(`/markets/${slug}`);
+      const response = await this.fetch<GammaMarket>(`/markets/${encodeURIComponent(slug)}`);
       return response;
     } catch (error) {
       if (error instanceof Error && error.message.includes('404')) {
