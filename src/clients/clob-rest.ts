@@ -1,6 +1,6 @@
 import { CLOB_REST_URL } from '../config.js';
 import { createChildLogger } from '../logger.js';
-import { sanitizeErrorMessage } from '../errors.js';
+import { sanitizeErrorMessage, ValidationError } from '../errors.js';
 import { generateL2Headers } from './auth.js';
 import {
   getMinOrderSize,
@@ -8,6 +8,7 @@ import {
   calculateBackoffDelay,
   type RetryConfig,
   DEFAULT_RETRY_CONFIG,
+  isValidTokenId,
 } from '../utils.js';
 import {
   ORDER_RATE_LIMIT,
@@ -213,6 +214,24 @@ export class ClobRestClient {
     throw lastError ?? new Error('Unknown error');
   }
 
+  private assertValidTokenId(tokenId: string, label: string = 'tokenId'): void {
+    if (!isValidTokenId(tokenId)) {
+      const display = tokenId.length > 24 ? `${tokenId.slice(0, 24)}…` : tokenId;
+      throw new ValidationError(`Invalid ${label}: ${display}`, [`${label} must be a numeric token ID`]);
+    }
+  }
+
+  private assertValidTokenIds(tokenIds: string[], label: string = 'tokenIds'): void {
+    const invalid = tokenIds.filter(id => !isValidTokenId(id));
+    if (invalid.length > 0) {
+      const display = invalid
+        .slice(0, 3)
+        .map(id => (id.length > 24 ? `${id.slice(0, 24)}…` : id))
+        .join(', ');
+      throw new ValidationError(`Invalid ${label}: ${display}`, [`${label} must be numeric token IDs`]);
+    }
+  }
+
   // Public API methods
 
   /**
@@ -263,14 +282,18 @@ export class ClobRestClient {
    * Get order book for a token
    */
   async getBook(tokenId: string): Promise<BookResponse> {
-    return this.fetch<BookResponse>(`/book?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    return this.fetch<BookResponse>(`/book?${params.toString()}`);
   }
 
   /**
    * Get tick size for a token
    */
   async getTickSize(tokenId: string): Promise<string> {
-    const response = await this.fetch<{ tick_size: string }>(`/tick-size?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    const response = await this.fetch<{ tick_size: string }>(`/tick-size?${params.toString()}`);
     return response.tick_size;
   }
 
@@ -278,7 +301,9 @@ export class ClobRestClient {
    * Get neg_risk status for a token
    */
   async getNegRisk(tokenId: string): Promise<boolean> {
-    const response = await this.fetch<{ neg_risk: boolean }>(`/neg-risk?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    const response = await this.fetch<{ neg_risk: boolean }>(`/neg-risk?${params.toString()}`);
     return response.neg_risk;
   }
 
@@ -286,7 +311,9 @@ export class ClobRestClient {
    * Get fee rate in basis points for a token
    */
   async getFeeRateBps(tokenId: string): Promise<number> {
-    const response = await this.fetch<{ fee_rate_bps: string }>(`/fee-rate?token_id=${tokenId}`, {}, true);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    const response = await this.fetch<{ fee_rate_bps: string }>(`/fee-rate?${params.toString()}`, {}, true);
     return parseInt(response.fee_rate_bps, 10);
   }
 
@@ -342,11 +369,11 @@ export class ClobRestClient {
    * Get user's open orders
    */
   async getOpenOrders(marketId?: string): Promise<OrderResponse[]> {
-    let path = '/orders?open=true';
+    const params = new URLSearchParams({ open: 'true' });
     if (marketId) {
-      path += `&market=${marketId}`;
+      params.append('market', marketId);
     }
-    return this.fetch<OrderResponse[]>(path, { method: 'GET' }, true);
+    return this.fetch<OrderResponse[]>(`/orders?${params.toString()}`, { method: 'GET' }, true);
   }
 
   /**
@@ -441,7 +468,9 @@ export class ClobRestClient {
    * Get midpoint price for a token
    */
   async getMidpoint(tokenId: string): Promise<string> {
-    const response = await this.fetch<{ mid: string }>(`/midpoint?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    const response = await this.fetch<{ mid: string }>(`/midpoint?${params.toString()}`);
     return response.mid;
   }
 
@@ -449,22 +478,28 @@ export class ClobRestClient {
    * Get spread for a token
    */
   async getSpread(tokenId: string): Promise<{ bid: string; ask: string; spread: string }> {
-    return this.fetch<{ bid: string; ask: string; spread: string }>(`/spread?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    return this.fetch<{ bid: string; ask: string; spread: string }>(`/spread?${params.toString()}`);
   }
 
   /**
    * Get multiple spreads in batch
    */
   async getSpreads(tokenIds: string[]): Promise<Array<{ token_id: string; bid: string; ask: string; spread: string }>> {
-    const params = tokenIds.map(id => `token_ids=${id}`).join('&');
-    return this.fetch<Array<{ token_id: string; bid: string; ask: string; spread: string }>>(`/spreads?${params}`);
+    this.assertValidTokenIds(tokenIds, 'token_ids');
+    const params = new URLSearchParams();
+    tokenIds.forEach(id => params.append('token_ids', id));
+    return this.fetch<Array<{ token_id: string; bid: string; ask: string; spread: string }>>(`/spreads?${params.toString()}`);
   }
 
   /**
    * Get last trade price for a token
    */
   async getLastTradePrice(tokenId: string): Promise<string> {
-    const response = await this.fetch<{ price: string }>(`/last-trade-price?token_id=${tokenId}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId });
+    const response = await this.fetch<{ price: string }>(`/last-trade-price?${params.toString()}`);
     return response.price;
   }
 
@@ -472,8 +507,10 @@ export class ClobRestClient {
    * Get last trade prices for multiple tokens in batch
    */
   async getLastTradePrices(tokenIds: string[]): Promise<Array<{ token_id: string; price: string }>> {
-    const params = tokenIds.map(id => `token_ids=${id}`).join('&');
-    return this.fetch<Array<{ token_id: string; price: string }>>(`/last-trades-prices?${params}`);
+    this.assertValidTokenIds(tokenIds, 'token_ids');
+    const params = new URLSearchParams();
+    tokenIds.forEach(id => params.append('token_ids', id));
+    return this.fetch<Array<{ token_id: string; price: string }>>(`/last-trades-prices?${params.toString()}`);
   }
 
   /**
@@ -481,23 +518,29 @@ export class ClobRestClient {
    * Per official docs: GET /books with token_ids array
    */
   async getOrderBooks(tokenIds: string[]): Promise<BookResponse[]> {
-    const params = tokenIds.map(id => `token_ids=${id}`).join('&');
-    return this.fetch<BookResponse[]>(`/books?${params}`);
+    this.assertValidTokenIds(tokenIds, 'token_ids');
+    const params = new URLSearchParams();
+    tokenIds.forEach(id => params.append('token_ids', id));
+    return this.fetch<BookResponse[]>(`/books?${params.toString()}`);
   }
 
   /**
    * Get midpoint prices for multiple tokens in batch
    */
   async getMidpoints(tokenIds: string[]): Promise<Array<{ token_id: string; mid: string }>> {
-    const params = tokenIds.map(id => `token_ids=${id}`).join('&');
-    return this.fetch<Array<{ token_id: string; mid: string }>>(`/midpoints?${params}`);
+    this.assertValidTokenIds(tokenIds, 'token_ids');
+    const params = new URLSearchParams();
+    tokenIds.forEach(id => params.append('token_ids', id));
+    return this.fetch<Array<{ token_id: string; mid: string }>>(`/midpoints?${params.toString()}`);
   }
 
   /**
    * Get price for a side (BUY or SELL) for a token
    */
   async getPrice(tokenId: string, side: 'BUY' | 'SELL'): Promise<string> {
-    const response = await this.fetch<{ price: string }>(`/price?token_id=${tokenId}&side=${side}`);
+    this.assertValidTokenId(tokenId);
+    const params = new URLSearchParams({ token_id: tokenId, side });
+    const response = await this.fetch<{ price: string }>(`/price?${params.toString()}`);
     return response.price;
   }
 
@@ -505,8 +548,14 @@ export class ClobRestClient {
    * Get prices for multiple tokens and sides in batch
    */
   async getPrices(requests: Array<{ token_id: string; side: 'BUY' | 'SELL' }>): Promise<Array<{ token_id: string; side: string; price: string }>> {
-    const params = requests.map(r => `token_ids=${r.token_id}&sides=${r.side}`).join('&');
-    return this.fetch<Array<{ token_id: string; side: string; price: string }>>(`/prices?${params}`);
+    const tokenIds = requests.map(request => request.token_id);
+    this.assertValidTokenIds(tokenIds, 'token_ids');
+    const params = new URLSearchParams();
+    requests.forEach(request => {
+      params.append('token_ids', request.token_id);
+      params.append('sides', request.side);
+    });
+    return this.fetch<Array<{ token_id: string; side: string; price: string }>>(`/prices?${params.toString()}`);
   }
 
   /**
@@ -531,6 +580,7 @@ export class ClobRestClient {
       p: string; // price
     }>;
   }> {
+    this.assertValidTokenId(options.tokenId);
     const params = new URLSearchParams();
     params.append('token_id', options.tokenId);
     if (options.startTs) params.append('start_ts', options.startTs.toString());
@@ -695,8 +745,9 @@ export class ClobRestClient {
    * Get quotes for an RFQ request
    */
   async getRfqQuotes(requestId: string): Promise<{ data: RfqQuote[] }> {
+    const params = new URLSearchParams({ request_id: requestId });
     return this.fetch<{ data: RfqQuote[] }>(
-      `/rfq/data/quotes?request_id=${requestId}`,
+      `/rfq/data/quotes?${params.toString()}`,
       { method: 'GET' },
       true
     );
@@ -706,8 +757,9 @@ export class ClobRestClient {
    * Get best quote for an RFQ request
    */
   async getRfqBestQuote(requestId: string): Promise<RfqBestQuote> {
+    const params = new URLSearchParams({ request_id: requestId });
     return this.fetch<RfqBestQuote>(
-      `/rfq/data/best-quote?request_id=${requestId}`,
+      `/rfq/data/best-quote?${params.toString()}`,
       { method: 'GET' },
       true
     );
@@ -747,8 +799,9 @@ export class ClobRestClient {
    * Check if an order is actively being scored for rewards
    */
   async isOrderScoring(orderId: string): Promise<boolean> {
+    const params = new URLSearchParams({ order_id: orderId });
     const response = await this.fetch<{ scoring: boolean }>(
-      `/order-scoring?order_id=${orderId}`,
+      `/order-scoring?${params.toString()}`,
       { method: 'GET' },
       true
     );
@@ -759,9 +812,10 @@ export class ClobRestClient {
    * Check if multiple orders are actively being scored (batch)
    */
   async areOrdersScoring(orderIds: string[]): Promise<Array<{ order_id: string; scoring: boolean }>> {
-    const params = orderIds.map(id => `order_ids=${id}`).join('&');
+    const params = new URLSearchParams();
+    orderIds.forEach(id => params.append('order_ids', id));
     return this.fetch<Array<{ order_id: string; scoring: boolean }>>(
-      `/orders-scoring?${params}`,
+      `/orders-scoring?${params.toString()}`,
       { method: 'GET' },
       true
     );
@@ -797,8 +851,9 @@ export class ClobRestClient {
    * Should be called after processing notifications
    */
   async dropNotifications(notificationIds: string[]): Promise<{ dropped: number }> {
+    const params = new URLSearchParams({ ids: notificationIds.join(',') });
     return this.fetch<{ dropped: number }>(
-      `/notifications?ids=${notificationIds.join(',')}`,
+      `/notifications?${params.toString()}`,
       { method: 'DELETE' },
       true
     );
@@ -822,7 +877,10 @@ export class ClobRestClient {
   ): Promise<BalanceAllowance> {
     const params = new URLSearchParams();
     params.append('asset_type', assetType);
-    if (tokenId) params.append('token_id', tokenId);
+    if (tokenId) {
+      this.assertValidTokenId(tokenId);
+      params.append('token_id', tokenId);
+    }
     if (signatureType !== undefined) params.append('signature_type', signatureType.toString());
 
     return this.fetch<BalanceAllowance>(
@@ -843,7 +901,10 @@ export class ClobRestClient {
   ): Promise<{ success: boolean; tx_hash?: string }> {
     const params = new URLSearchParams();
     params.append('asset_type', assetType);
-    if (tokenId) params.append('token_id', tokenId);
+    if (tokenId) {
+      this.assertValidTokenId(tokenId);
+      params.append('token_id', tokenId);
+    }
     if (signatureType !== undefined) params.append('signature_type', signatureType.toString());
 
     return this.fetch<{ success: boolean; tx_hash?: string }>(
