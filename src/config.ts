@@ -1,0 +1,209 @@
+import { z } from 'zod';
+import { config as dotenvConfig } from 'dotenv';
+import { ConfigError } from './errors.js';
+
+dotenvConfig();
+
+const envSchema = z.object({
+  // Polymarket L2 Credentials (optional for CLI commands)
+  poly: z.object({
+    address: z.string().default(''),
+    apiKey: z.string().default(''),
+    secret: z.string().default(''),
+    passphrase: z.string().default(''),
+    // Note: privateKey is NOT stored in config - loaded on-demand for security
+  }),
+
+  // Database
+  database: z.object({
+    path: z.string().default('./data/tradebot.db'),
+  }),
+
+  // Strategy Configuration
+  strategy: z.object({
+    enabled: z.boolean().default(true),
+    cushionMin: z.number().min(0).max(0.1).default(0.005),
+    maxPosition: z.number().positive().default(1000),
+    markets: z.array(z.string()).default(['crypto']),
+    feeRate: z.number().min(0).max(0.1).default(0.02), // 2% default fee
+    minOrderSize: z.number().positive().default(5), // $5 minimum
+    tickSize: z.number().positive().default(0.01), // $0.01 tick
+    // Depth usage: what percentage of available depth to take (0.8 = 80%)
+    depthUsageRatio: z.number().min(0.1).max(1.0).default(0.8),
+    // Maximum shares per trade
+    maxSharesPerTrade: z.number().positive().default(1000),
+    // Maximum markets to track (for performance)
+    maxMarketsToTrack: z.number().positive().default(50),
+  }),
+
+  // Risk Limits
+  risk: z.object({
+    maxDailyLoss: z.number().positive().default(200),
+    maxOrderRate: z.number().positive().default(10),
+    maxConsecutiveLosses: z.number().positive().default(5),
+  }),
+
+  // Notifications
+  discord: z.object({
+    webhookUrl: z.string().url().optional(),
+  }),
+
+  // Logging
+  logging: z.object({
+    level: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
+    file: z.string().optional(),
+  }),
+
+  // Mode
+  // - live: Real orders with full limits
+  // - paper: Simulated fills, real market data
+  // - dry-run: Validate orders but don't send
+  // - canary: Real orders with strict safety limits (for testing)
+  mode: z.enum(['live', 'paper', 'dry-run', 'canary']).default('paper'),
+});
+
+export type Config = z.infer<typeof envSchema>;
+
+function parseEnv(): Config {
+  const raw = {
+    poly: {
+      address: process.env.POLY_ADDRESS ?? '',
+      apiKey: process.env.POLY_API_KEY ?? '',
+      secret: process.env.POLY_SECRET ?? '',
+      passphrase: process.env.POLY_PASSPHRASE ?? '',
+    },
+    database: {
+      path: process.env.DATABASE_PATH ?? './data/tradebot.db',
+    },
+    strategy: {
+      enabled: process.env.STRATEGY_ENABLED !== 'false',
+      cushionMin: parseFloat(process.env.STRATEGY_CUSHION_MIN ?? '0.005'),
+      maxPosition: parseFloat(process.env.STRATEGY_MAX_POSITION ?? '1000'),
+      markets: (process.env.STRATEGY_MARKETS ?? 'crypto').split(',').map(s => s.trim()),
+      feeRate: parseFloat(process.env.STRATEGY_FEE_RATE ?? '0.02'),
+      minOrderSize: parseFloat(process.env.STRATEGY_MIN_ORDER_SIZE ?? '5'),
+      tickSize: parseFloat(process.env.STRATEGY_TICK_SIZE ?? '0.01'),
+      depthUsageRatio: parseFloat(process.env.STRATEGY_DEPTH_USAGE_RATIO ?? '0.8'),
+      maxSharesPerTrade: parseFloat(process.env.STRATEGY_MAX_SHARES_PER_TRADE ?? '1000'),
+      maxMarketsToTrack: parseInt(process.env.STRATEGY_MAX_MARKETS ?? '50', 10),
+    },
+    risk: {
+      maxDailyLoss: parseFloat(process.env.RISK_MAX_DAILY_LOSS ?? '200'),
+      maxOrderRate: parseFloat(process.env.RISK_MAX_ORDER_RATE ?? '10'),
+      maxConsecutiveLosses: parseInt(process.env.RISK_MAX_CONSECUTIVE_LOSSES ?? '5', 10),
+    },
+    discord: {
+      webhookUrl: process.env.DISCORD_WEBHOOK_URL || undefined,
+    },
+    logging: {
+      level: (process.env.LOG_LEVEL ?? 'info') as Config['logging']['level'],
+      file: process.env.LOG_FILE || undefined,
+    },
+    mode: (process.env.MODE ?? 'paper') as Config['mode'],
+  };
+
+  return envSchema.parse(raw);
+}
+
+let cachedConfig: Config | null = null;
+
+export function getConfig(): Config {
+  if (!cachedConfig) {
+    cachedConfig = parseEnv();
+  }
+  return cachedConfig;
+}
+
+export function validateConfig(): { valid: boolean; errors: string[] } {
+  try {
+    parseEnv();
+    return { valid: true, errors: [] };
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      return {
+        valid: false,
+        errors: error.issues.map((e: z.ZodIssue) => `${e.path.join('.')}: ${e.message}`),
+      };
+    }
+    throw error;
+  }
+}
+
+export function isLiveMode(config: Config): boolean {
+  return config.mode === 'live';
+}
+
+export function isPaperMode(config: Config): boolean {
+  return config.mode === 'paper';
+}
+
+export function isDryRunMode(config: Config): boolean {
+  return config.mode === 'dry-run';
+}
+
+export function isCanaryMode(config: Config): boolean {
+  return config.mode === 'canary';
+}
+
+export function hasCredentials(config: Config): boolean {
+  return !!(
+    config.poly.address &&
+    config.poly.address.startsWith('0x') &&
+    config.poly.address.length === 42 &&
+    config.poly.apiKey &&
+    config.poly.secret &&
+    config.poly.passphrase
+  );
+}
+
+export function requireCredentials(config: Config): void {
+  if (!hasCredentials(config)) {
+    throw new Error(
+      'Missing Polymarket credentials. Set POLY_ADDRESS, POLY_API_KEY, POLY_SECRET, and POLY_PASSPHRASE in .env'
+    );
+  }
+}
+
+// API URLs
+export const CLOB_REST_URL = 'https://clob.polymarket.com';
+export const CLOB_WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws';
+export const GAMMA_API_URL = 'https://gamma-api.polymarket.com';
+
+// =============================================================================
+// Secure Private Key Handling
+// =============================================================================
+
+/**
+ * Get private key on-demand for signing operations.
+ * The key is loaded directly from environment and NOT stored in the config object.
+ * This minimizes the time the key exists in memory.
+ *
+ * @throws ConfigError if private key is not configured
+ */
+export function getPrivateKey(): string {
+  const privateKey = process.env.POLY_PRIVATE_KEY;
+
+  if (!privateKey) {
+    throw new ConfigError('Private key not configured. Set POLY_PRIVATE_KEY in .env');
+  }
+
+  // Validate format (should be 64 hex chars, optionally with 0x prefix)
+  const cleanKey = privateKey.startsWith('0x') ? privateKey.slice(2) : privateKey;
+  if (!/^[a-fA-F0-9]{64}$/.test(cleanKey)) {
+    throw new ConfigError('Invalid private key format. Expected 64 hex characters.');
+  }
+
+  // Return with 0x prefix for ethers.js
+  return privateKey.startsWith('0x') ? privateKey : `0x${privateKey}`;
+}
+
+/**
+ * Check if private key is configured (without loading it)
+ */
+export function hasPrivateKey(): boolean {
+  const privateKey = process.env.POLY_PRIVATE_KEY;
+  if (!privateKey) return false;
+
+  const cleanKey = privateKey.startsWith('0x') ? privateKey.slice(2) : privateKey;
+  return /^[a-fA-F0-9]{64}$/.test(cleanKey);
+}

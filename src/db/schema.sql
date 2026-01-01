@@ -1,0 +1,116 @@
+-- Polymarket Trade Bot Database Schema
+
+-- Markets cache
+CREATE TABLE IF NOT EXISTS markets (
+  id TEXT PRIMARY KEY,
+  condition_id TEXT NOT NULL,
+  token_id_yes TEXT NOT NULL,
+  token_id_no TEXT NOT NULL,
+  slug TEXT,
+  question TEXT,
+  end_date INTEGER,
+  tags TEXT, -- JSON array
+  neg_risk INTEGER DEFAULT 0,
+  tick_size REAL,
+  min_order_size REAL,
+  active INTEGER DEFAULT 1,
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Orders
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  market_id TEXT NOT NULL,
+  polymarket_order_id TEXT,
+  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('YES', 'NO')),
+  price REAL NOT NULL CHECK (price >= 0 AND price <= 1),
+  size REAL NOT NULL CHECK (size > 0),
+  filled_size REAL DEFAULT 0,
+  order_type TEXT DEFAULT 'GTC' CHECK (order_type IN ('GTC', 'FAK', 'FOK', 'GTD')),
+  status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'open', 'partial', 'filled', 'cancelled', 'rejected')),
+  strategy TEXT,
+  hash TEXT,
+  paper INTEGER DEFAULT 0,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch()),
+  FOREIGN KEY (market_id) REFERENCES markets(id)
+);
+
+-- Fills (individual executions)
+CREATE TABLE IF NOT EXISTS fills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL,
+  price REAL NOT NULL,
+  size REAL NOT NULL,
+  fee REAL DEFAULT 0,
+  timestamp INTEGER DEFAULT (unixepoch()),
+  FOREIGN KEY (order_id) REFERENCES orders(id)
+);
+
+-- Positions
+CREATE TABLE IF NOT EXISTS positions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market_id TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('YES', 'NO')),
+  size REAL NOT NULL,
+  avg_entry_price REAL NOT NULL,
+  realized_pnl REAL DEFAULT 0,
+  paper INTEGER DEFAULT 0,
+  updated_at INTEGER DEFAULT (unixepoch()),
+  UNIQUE(market_id, outcome, paper)
+);
+
+-- Alerts
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+  code TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  context TEXT, -- JSON
+  strategy TEXT,
+  acknowledged INTEGER DEFAULT 0,
+  created_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Event log (append-only audit trail)
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_type TEXT NOT NULL,
+  entity_type TEXT,
+  entity_id TEXT,
+  payload TEXT, -- JSON
+  created_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Bot state (for halt/resume, reconciliation)
+CREATE TABLE IF NOT EXISTS bot_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Daily PnL tracking
+CREATE TABLE IF NOT EXISTS daily_pnl (
+  date TEXT PRIMARY KEY, -- YYYY-MM-DD
+  realized_pnl REAL DEFAULT 0,
+  unrealized_pnl REAL DEFAULT 0,
+  trades_count INTEGER DEFAULT 0,
+  created_at INTEGER DEFAULT (unixepoch()),
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Indexes
+CREATE INDEX IF NOT EXISTS idx_orders_market ON orders(market_id);
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
+CREATE INDEX IF NOT EXISTS idx_orders_paper_status ON orders(paper, status);
+CREATE INDEX IF NOT EXISTS idx_fills_order ON fills(order_id);
+CREATE INDEX IF NOT EXISTS idx_fills_timestamp ON fills(timestamp);
+CREATE INDEX IF NOT EXISTS idx_positions_market ON positions(market_id);
+CREATE INDEX IF NOT EXISTS idx_positions_paper ON positions(paper);
+CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity, created_at);
+CREATE INDEX IF NOT EXISTS idx_alerts_unack ON alerts(acknowledged, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, created_at);
+CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id);

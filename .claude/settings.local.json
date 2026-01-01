@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch(domain:github.com)",
+      "Bash(pnpm init:*)",
+      "Bash(pnpm add:*)",
+      "Bash(pnpm approve-builds:*)",
+      "Bash(pnpm rebuild:*)",
+      "Bash(pnpm install:*)",
+      "Bash(pnpm run typecheck:*)",
+      "Bash(pnpm run status:*)",
+      "Bash(npx node-gyp rebuild:*)",
+      "WebFetch(domain:docs.polymarket.com)",
+      "Bash(cat:*)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:www.npmjs.com)",
+      "Bash(tree:*)",
+      "Bash(ls:*)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(sort:*)",
+      "Bash(pnpm run test:run:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
+    ]
+  }
+}
