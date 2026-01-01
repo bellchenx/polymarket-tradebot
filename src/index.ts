@@ -11,6 +11,12 @@ import { getExecutionEngine } from './core/execution.js';
 import { getPositionManager, registerMarketTokens } from './core/position.js';
 import { getDualOutcomeStrategy } from './strategy/dual-outcome.js';
 import { setBotState, getBotState } from './db/queries.js';
+import {
+  getCircuitBreakerManager,
+  calculateKRISnapshot,
+  recordSpreadAvailability,
+  checkKRIThresholds,
+} from './risk/index.js';
 
 // Parse CLI arguments
 const args = process.argv.slice(2);
@@ -28,6 +34,7 @@ if (paperMode) {
 let isRunning = false;
 let isShuttingDown = false;
 let strategyInterval: NodeJS.Timeout | null = null;
+let riskMonitorInterval: NodeJS.Timeout | null = null;
 
 async function main() {
   // Validate configuration
@@ -237,6 +244,52 @@ async function main() {
     evaluateStrategy();
   }, 5000);
 
+  // Initialize circuit breaker manager and risk monitoring
+  const circuitBreakerManager = getCircuitBreakerManager(isPaperMode(config));
+
+  // Listen for circuit breaker events
+  circuitBreakerManager.on('tripped', ({ type, reason }) => {
+    logger.error({ type, reason }, 'Circuit breaker tripped - trading halted');
+  });
+
+  circuitBreakerManager.on('reset', ({ type, force }) => {
+    logger.info({ type, force }, 'Circuit breaker reset - trading resumed');
+  });
+
+  // Periodic risk monitoring (every 30 seconds)
+  riskMonitorInterval = setInterval(() => {
+    if (!isRunning || isShuttingDown) return;
+
+    try {
+      // Update daily PnL for circuit breakers
+      circuitBreakerManager.updateDailyPnl();
+
+      // Record spread availability from current cushion levels
+      const trackedMarkets = strategy.getTrackedMarkets();
+      let anySpreadAvailable = false;
+      for (const market of trackedMarkets) {
+        const cushion = strategy.getCurrentCushion(market.id);
+        if (cushion !== null && cushion > config.strategy.cushionMin) {
+          anySpreadAvailable = true;
+          break;
+        }
+      }
+      recordSpreadAvailability(anySpreadAvailable);
+
+      // Calculate KRI snapshot periodically (every 5 minutes)
+      const now = Date.now();
+      if (now % (5 * 60 * 1000) < 30000) {
+        const snapshot = calculateKRISnapshot(isPaperMode(config));
+        const breaches = checkKRIThresholds(snapshot);
+        if (breaches.length > 0) {
+          logger.warn({ breaches }, 'KRI thresholds breached');
+        }
+      }
+    } catch (error) {
+      logger.error({ error }, 'Risk monitoring error');
+    }
+  }, 30000);
+
   // Handle shutdown signals
   const shutdown = async (signal: string) => {
     if (isShuttingDown) return;
@@ -248,6 +301,12 @@ async function main() {
     if (strategyInterval) {
       clearInterval(strategyInterval);
       strategyInterval = null;
+    }
+
+    // Stop risk monitoring
+    if (riskMonitorInterval) {
+      clearInterval(riskMonitorInterval);
+      riskMonitorInterval = null;
     }
 
     // Cancel all open orders

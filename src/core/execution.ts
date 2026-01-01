@@ -15,6 +15,7 @@ import { getOrderBookManager } from './book.js';
 import { getHeartbeatManager } from './heartbeat.js';
 import { ensurePreflightPassed, formatPreflightResult } from './preflight.js';
 import { CANARY_LIMITS } from '../constants.js';
+import { getCircuitBreakerManager } from '../risk/circuit-breakers.js';
 import type { OrderSide, OrderType, TickSize, MarketInfo } from '../clients/types.js';
 
 // Track pending orders to prevent duplicates
@@ -273,6 +274,21 @@ export class ExecutionEngine {
     const orderId = uuidv4();
     const orderNotional = order.price * order.size;
 
+    // Check circuit breakers first
+    const circuitBreakerManager = getCircuitBreakerManager(this.paper);
+    const riskCheck = circuitBreakerManager.checkRisk();
+    if (!riskCheck.allowed) {
+      this.logger.warn(
+        { orderId, reason: riskCheck.reason, circuitBreaker: riskCheck.circuitBreaker },
+        'Order blocked by circuit breaker'
+      );
+      return {
+        orderId,
+        success: false,
+        error: riskCheck.reason,
+      };
+    }
+
     // Canary mode: require preflight checks
     if (this.canary) {
       const preflight = await ensurePreflightPassed();
@@ -451,6 +467,21 @@ export class ExecutionEngine {
    */
   async executeOrders(orders: ExecutionOrder[]): Promise<ExecutionResult[]> {
     if (orders.length === 0) return [];
+
+    // Check circuit breakers first
+    const circuitBreakerManager = getCircuitBreakerManager(this.paper);
+    const riskCheck = circuitBreakerManager.checkRisk();
+    if (!riskCheck.allowed) {
+      this.logger.warn(
+        { reason: riskCheck.reason, circuitBreaker: riskCheck.circuitBreaker, orderCount: orders.length },
+        'Batch orders blocked by circuit breaker'
+      );
+      return orders.map(() => ({
+        orderId: uuidv4(),
+        success: false,
+        error: riskCheck.reason,
+      }));
+    }
 
     // Track pending orders to prevent duplicates
     const marketId = orders[0].marketId;

@@ -250,8 +250,32 @@ export class DualOutcomeStrategy implements Strategy {
     return { ...this.stats };
   }
 
-  getTrackedMarkets(): string[] {
-    return Array.from(this.trackedMarkets.keys());
+  getTrackedMarkets(): TrackedMarket[] {
+    return Array.from(this.trackedMarkets.values());
+  }
+
+  /**
+   * Get the current cushion for a specific market
+   * Returns null if market is not tracked or no data available
+   */
+  getCurrentCushion(marketId: string): number | null {
+    const market = this.trackedMarkets.get(marketId);
+    if (!market) {
+      return null;
+    }
+
+    const bookManager = getOrderBookManager();
+    const spread = bookManager.calculateCombinedSpread(
+      market.yesTokenId,
+      market.noTokenId
+    );
+
+    if (!spread) {
+      return null;
+    }
+
+    // Return cushion after fees
+    return spread.cushion - this.feeRate;
   }
 }
 

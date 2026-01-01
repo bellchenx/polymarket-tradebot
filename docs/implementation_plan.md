@@ -2,7 +2,7 @@
 
 A focused 4-phase plan to ship a working arbitrage bot in 4-6 weeks.
 
-**Status**: Phase 1-2 largely complete. Core trading infrastructure implemented.
+**Status**: Phase 1-2 complete, Phase 3 in progress. KRI calculations and circuit breakers implemented.
 
 ---
 
@@ -37,6 +37,12 @@ polymarket-tradebot/
 │   │   ├── types.ts             # Strategy interface ✅
 │   │   └── dual-outcome.ts      # Arbitrage strategy ✅
 │   │
+│   ├── risk/                    # Risk management ✅ NEW
+│   │   ├── index.ts             # Risk module exports ✅
+│   │   ├── types.ts             # KRI and circuit breaker types ✅
+│   │   ├── kri.ts               # Key Risk Indicator calculations ✅
+│   │   └── circuit-breakers.ts  # Daily loss & consecutive losses ✅
+│   │
 │   ├── db/                      # Database
 │   │   ├── index.ts             # Database initialization ✅
 │   │   ├── migrations/          # Migration files ✅
@@ -49,14 +55,15 @@ polymarket-tradebot/
 │
 ├── tests/                       # Test files ✅
 │   ├── setup.ts                 # Test environment setup
-│   ├── unit/                    # Unit tests (183 tests)
+│   ├── unit/                    # Unit tests (212 tests)
 │   │   ├── utils.test.ts        # Utility functions (50)
 │   │   ├── auth.test.ts         # HMAC authentication (22)
 │   │   ├── config.test.ts       # Configuration (25)
 │   │   ├── constants.test.ts    # Constants validation (15)
 │   │   ├── errors.test.ts       # Error handling (37)
 │   │   ├── preflight.test.ts    # Preflight checks (13)
-│   │   └── order-builder.test.ts # EIP-712 signing (21)
+│   │   ├── order-builder.test.ts # EIP-712 signing (21)
+│   │   └── risk.test.ts         # KRI & circuit breakers (29) ✅ NEW
 │   └── integration/             # Integration tests (54 tests)
 │       ├── book.test.ts         # Order book (30)
 │       └── canary.test.ts       # Canary mode (24)
@@ -227,18 +234,24 @@ Bot connects to Polymarket, tracks order books, and logs arbitrage opportunities
 - [x] Persist to database
 - [x] Support paper vs live positions
 
-### 2.4 Circuit Breakers (Partial)
+### 2.4 Circuit Breakers ✅ COMPLETE
 
 - [x] Implement `max_position_notional` limit
   - Reject orders that would exceed
 - [x] Implement order rate limiting
   - Token bucket rate limiter (3 tiers)
-- [ ] Implement `max_daily_loss` limit
+- [x] Implement `max_daily_loss` limit
   - Track daily realized + unrealized PnL
   - Halt trading when exceeded
-- [ ] Implement `max_consecutive_losses`
+  - Configurable via `RISK_MAX_DAILY_LOSS` (default: $200)
+- [x] Implement `max_consecutive_losses`
   - Track consecutive losing trades
   - Alert and pause
+  - Configurable via `RISK_MAX_CONSECUTIVE_LOSSES` (default: 5)
+- [x] Circuit breaker integration with execution engine
+  - Blocks orders when breakers are tripped
+  - Emits events for monitoring
+  - Cooldown period before auto-reset
 
 ### 2.5 Kill Switch ✅
 
@@ -282,17 +295,18 @@ Bot executes real arbitrage trades with safety controls.
 
 **Goal**: Know when things go wrong and get notified.
 
-### 3.1 Key Risk Indicators
+### 3.1 Key Risk Indicators ✅ COMPLETE
 
-- [ ] Implement KRI calculations:
+- [x] Implement KRI calculations:
   - **Fill rate**: Filled / Total orders (rolling 24h)
   - **Partial fill rate**: Partial fills / Total fills
   - **Spread availability**: % time cushion > min threshold
   - **Avg slippage**: Executed vs quoted price difference
   - **Rolling Sharpe**: 7-day rolling Sharpe ratio
   - **Depth ratio**: Available depth / Position size
-- [ ] Store KRI snapshots periodically
-- [ ] Detect threshold breaches
+- [x] Store KRI snapshots periodically (kri_snapshots table)
+- [x] Detect threshold breaches with configurable thresholds
+- [x] Periodic KRI monitoring integrated into main bot loop (every 30s)
 
 ### 3.2 Alert Generation
 
@@ -346,7 +360,7 @@ Bot monitors its own health and alerts on issues.
 ### 4.1 Testing ✅ COMPLETE
 
 - [x] **Vitest configuration** with setup file
-- [x] **237 tests passing** across 9 test files
+- [x] **266 tests passing** across 10 test files
 - [x] Unit tests for core logic:
   - `utils.test.ts` (50 tests) - singleton, rounding, token conversions, retry, validation
   - `auth.test.ts` (22 tests) - HMAC signatures, L2 headers, WS credentials
@@ -355,6 +369,7 @@ Bot monitors its own health and alerts on issues.
   - `errors.test.ts` (37 tests) - all error classes, sanitization, retry logic
   - `preflight.test.ts` (13 tests) - preflight checks, formatting, caching
   - `order-builder.test.ts` (21 tests) - EIP-712 signing, order creation
+  - `risk.test.ts` (29 tests) - KRI calculations, circuit breakers, thresholds
 - [x] Integration tests:
   - `book.test.ts` (30 tests) - order book snapshots, deltas, spread calculation
   - `canary.test.ts` (24 tests) - safety limits, mode detection, execution engine
@@ -497,10 +512,12 @@ pnpm test -- --coverage
 - RFQ support for large trades
 - Balance/allowance checking
 - Notifications polling
+- **Circuit breakers** (max daily loss, consecutive losses)
+- **KRI calculations** (fill rate, slippage, Sharpe, depth ratio, spread availability)
+- **KRI threshold breach detection**
+- **Risk monitoring integrated into main bot loop**
 
 ### Remaining Work ⏳
-- Circuit breakers (max daily loss, consecutive losses)
-- KRI calculations and monitoring
 - Discord webhook notifications
 - Strategy dysfunction detection
 - Reconciliation logic

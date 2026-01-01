@@ -119,6 +119,19 @@ export interface BotEvent {
   created_at: number;
 }
 
+// KRI Snapshot type
+export interface KRISnapshotRow {
+  id: number;
+  timestamp: number;
+  fill_rate: number;
+  partial_fill_rate: number;
+  spread_availability: number;
+  avg_slippage: number;
+  sharpe_ratio_7d: number;
+  depth_ratio: number;
+  paper: number;
+}
+
 // Prepared statements cache
 let stmts: {
   insertMarket?: Database.Statement;
@@ -144,6 +157,8 @@ let stmts: {
   setBotState?: Database.Statement;
   getDailyPnl?: Database.Statement;
   upsertDailyPnl?: Database.Statement;
+  insertKRISnapshot?: Database.Statement;
+  getRecentKRISnapshots?: Database.Statement;
 } = {};
 
 function getStmts() {
@@ -223,16 +238,25 @@ function getStmts() {
     `),
 
     // Daily PnL
-    getDailyPnl: db.prepare('SELECT * FROM daily_pnl WHERE date = ?'),
+    getDailyPnl: db.prepare('SELECT * FROM daily_pnl WHERE date = ? AND paper = ?'),
     upsertDailyPnl: db.prepare(`
-      INSERT INTO daily_pnl (date, realized_pnl, unrealized_pnl, trades_count)
-      VALUES (@date, @realized_pnl, @unrealized_pnl, @trades_count)
+      INSERT INTO daily_pnl (date, realized_pnl, unrealized_pnl, trades_count, win_count, loss_count, paper)
+      VALUES (@date, @realized_pnl, @unrealized_pnl, @trades_count, @win_count, @loss_count, @paper)
       ON CONFLICT(date) DO UPDATE SET
         realized_pnl = @realized_pnl,
         unrealized_pnl = @unrealized_pnl,
         trades_count = @trades_count,
+        win_count = @win_count,
+        loss_count = @loss_count,
         updated_at = unixepoch()
     `),
+
+    // KRI Snapshots
+    insertKRISnapshot: db.prepare(`
+      INSERT INTO kri_snapshots (timestamp, fill_rate, partial_fill_rate, spread_availability, avg_slippage, sharpe_ratio_7d, depth_ratio, paper)
+      VALUES (@timestamp, @fill_rate, @partial_fill_rate, @spread_availability, @avg_slippage, @sharpe_ratio_7d, @depth_ratio, @paper)
+    `),
+    getRecentKRISnapshots: db.prepare('SELECT * FROM kri_snapshots WHERE paper = ? ORDER BY timestamp DESC LIMIT ?'),
   };
 
   return stmts;
@@ -357,22 +381,68 @@ export function setBotState(key: string, value: string): void {
 // Daily PnL Queries
 // =============================================================================
 
-interface DailyPnlRow {
+export interface DailyPnlRow {
+  date: string;
   realized_pnl: number;
   unrealized_pnl: number;
   trades_count: number;
+  win_count: number;
+  loss_count: number;
+  paper: number;
 }
 
-export function getDailyPnl(date: string): DailyPnlRow | undefined {
-  return queryOne<DailyPnlRow>(getStmts().getDailyPnl!, date);
+export function getDailyPnl(date: string, paper: boolean = false): DailyPnlRow | undefined {
+  return queryOne<DailyPnlRow>(getStmts().getDailyPnl!, date, paper ? 1 : 0);
 }
 
-export function upsertDailyPnl(date: string, realizedPnl: number, unrealizedPnl: number, tradesCount: number): void {
+export function upsertDailyPnl(
+  date: string,
+  realizedPnl: number,
+  unrealizedPnl: number,
+  tradesCount: number,
+  winCount: number = 0,
+  lossCount: number = 0,
+  paper: boolean = false
+): void {
   execute(getStmts().upsertDailyPnl!, {
     date,
     realized_pnl: realizedPnl,
     unrealized_pnl: unrealizedPnl,
     trades_count: tradesCount,
+    win_count: winCount,
+    loss_count: lossCount,
+    paper: paper ? 1 : 0,
   });
+}
+
+// =============================================================================
+// KRI Snapshot Queries
+// =============================================================================
+
+export function insertKRISnapshot(snapshot: {
+  timestamp: number;
+  fillRate: number;
+  partialFillRate: number;
+  spreadAvailability: number;
+  avgSlippage: number;
+  sharpeRatio7d: number;
+  depthRatio: number;
+  paper?: boolean;
+}): number {
+  const result = execute(getStmts().insertKRISnapshot!, {
+    timestamp: snapshot.timestamp,
+    fill_rate: snapshot.fillRate,
+    partial_fill_rate: snapshot.partialFillRate,
+    spread_availability: snapshot.spreadAvailability,
+    avg_slippage: snapshot.avgSlippage,
+    sharpe_ratio_7d: snapshot.sharpeRatio7d,
+    depth_ratio: snapshot.depthRatio,
+    paper: snapshot.paper ? 1 : 0,
+  });
+  return result.lastInsertRowid as number;
+}
+
+export function getRecentKRISnapshots(limit: number = 100, paper: boolean = false): KRISnapshotRow[] {
+  return queryAll<KRISnapshotRow>(getStmts().getRecentKRISnapshots!, paper ? 1 : 0, limit);
 }
 

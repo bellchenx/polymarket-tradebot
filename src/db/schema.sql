@@ -97,8 +97,24 @@ CREATE TABLE IF NOT EXISTS daily_pnl (
   realized_pnl REAL DEFAULT 0,
   unrealized_pnl REAL DEFAULT 0,
   trades_count INTEGER DEFAULT 0,
+  win_count INTEGER DEFAULT 0,
+  loss_count INTEGER DEFAULT 0,
+  paper INTEGER DEFAULT 0,
   created_at INTEGER DEFAULT (unixepoch()),
   updated_at INTEGER DEFAULT (unixepoch())
+);
+
+-- KRI snapshots for historical tracking
+CREATE TABLE IF NOT EXISTS kri_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp INTEGER NOT NULL,
+  fill_rate REAL NOT NULL,
+  partial_fill_rate REAL NOT NULL,
+  spread_availability REAL NOT NULL,
+  avg_slippage REAL NOT NULL,
+  sharpe_ratio_7d REAL NOT NULL,
+  depth_ratio REAL NOT NULL,
+  paper INTEGER DEFAULT 0
 );
 
 -- Indexes
@@ -114,3 +130,6 @@ CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity, created_at);
 CREATE INDEX IF NOT EXISTS idx_alerts_unack ON alerts(acknowledged, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, created_at);
 CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_kri_snapshots_timestamp ON kri_snapshots(timestamp);
+CREATE INDEX IF NOT EXISTS idx_kri_snapshots_paper ON kri_snapshots(paper, timestamp);
+CREATE INDEX IF NOT EXISTS idx_daily_pnl_paper ON daily_pnl(paper, date);
