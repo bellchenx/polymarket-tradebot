@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createChildLogger } from '../logger.js';
 import { createSingleton, PRICE_EPSILON, roundToTickSize } from '../utils.js';
-import { getConfig, isPaperMode, isDryRunMode, isCanaryMode, hasCredentials, hasPrivateKey } from '../config.js';
+import { getConfig, isPaperMode, isDryRunMode, isCanaryMode, hasCredentials } from '../config.js';
 import { getClobRestClient } from '../clients/clob-rest.js';
 import { getOrderBuilder } from '../clients/order-builder.js';
 import {
@@ -393,13 +393,13 @@ export class ExecutionEngine {
     try {
       const config = getConfig();
 
-      // Check if we have credentials for signing
-      if (!hasCredentials(config) || !hasPrivateKey()) {
-        throw new Error('Private key not configured for order signing. Set POLY_PRIVATE_KEY in .env');
+      // Check if we have credentials for signing (Turnkey or private key)
+      if (!hasCredentials(config)) {
+        throw new Error('Credentials not configured for order signing. Configure Turnkey or set POLY_PRIVATE_KEY in .env');
       }
 
       const client = getClobRestClient();
-      const orderBuilder = getOrderBuilder();
+      const orderBuilder = await getOrderBuilder();
 
       // Get tick size from market info or use default
       const tickSize = (marketInfo?.tick_size ?? '0.01') as TickSize;
@@ -589,13 +589,13 @@ export class ExecutionEngine {
       // Live mode: create signed orders and use batch API
       const config = getConfig();
 
-      // Check if we have credentials for signing
-      if (!hasCredentials(config) || !hasPrivateKey()) {
-        throw new Error('Private key not configured for order signing. Set POLY_PRIVATE_KEY in .env');
+      // Check if we have credentials for signing (Turnkey or private key)
+      if (!hasCredentials(config)) {
+        throw new Error('Credentials not configured for order signing. Configure Turnkey or set POLY_PRIVATE_KEY in .env');
       }
 
       const client = getClobRestClient();
-      const orderBuilder = getOrderBuilder();
+      const orderBuilder = await getOrderBuilder();
 
       // Create signed orders for batch
       const signedOrdersWithType: Array<{ order: Awaited<ReturnType<typeof orderBuilder.createOrder>>; orderType: OrderType }> = [];

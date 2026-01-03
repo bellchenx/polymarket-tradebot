@@ -2,7 +2,7 @@ import WebSocket from 'ws';
 import { EventEmitter } from 'events';
 import { CLOB_WS_URL } from '../config.js';
 import { createChildLogger } from '../logger.js';
-import { getWSAuthCredentials } from './auth.js';
+import { getWSAuthCredentialsAsync } from './auth.js';
 import { WebSocketError } from '../errors.js';
 import { createSingleton } from '../utils.js';
 import {
@@ -248,7 +248,8 @@ export class ClobWSClient extends EventEmitter {
     this.userState = 'connecting';
     this.logger.info('Connecting to user WebSocket...');
 
-    const credentials = getWSAuthCredentials();
+    // Derive credentials (auto-derives from POLY_PRIVATE_KEY if needed)
+    const credentials = await getWSAuthCredentialsAsync();
 
     return new Promise((resolve, reject) => {
       this.userWs = new WebSocket(this.options.userUrl);

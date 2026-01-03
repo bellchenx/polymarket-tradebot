@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ethers } from 'ethers';
+import { EoaSigner } from '../../src/clients/signer.js';
 
 describe('Order Builder Constants', () => {
   it('should export correct chain IDs', async () => {
@@ -59,13 +60,16 @@ describe('OrderBuilder', () => {
   const TEST_PRIVATE_KEY =
     '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
 
-  it('should create instance with private key', async () => {
+  // Create a test signer
+  const createTestSigner = () => new EoaSigner(TEST_PRIVATE_KEY);
+
+  it('should create instance with signer', async () => {
     const { OrderBuilder, POLYGON_CHAIN_ID, SignatureType } = await import(
       '../../src/clients/order-builder.js'
     );
 
     const builder = new OrderBuilder(
-      TEST_PRIVATE_KEY,
+      createTestSigner(),
       POLYGON_CHAIN_ID,
       SignatureType.EOA
     );
@@ -73,10 +77,10 @@ describe('OrderBuilder', () => {
     expect(builder.getAddress()).toMatch(/^0x[a-fA-F0-9]{40}$/);
   });
 
-  it('should derive correct address from private key', async () => {
+  it('should derive correct address from signer', async () => {
     const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-    const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+    const builder = new OrderBuilder(createTestSigner());
     const wallet = new ethers.Wallet(TEST_PRIVATE_KEY);
 
     expect(builder.getAddress()).toBe(wallet.address);
@@ -85,7 +89,7 @@ describe('OrderBuilder', () => {
   it('should use maker address as signer when no funder', async () => {
     const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-    const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+    const builder = new OrderBuilder(createTestSigner());
 
     expect(builder.getMakerAddress()).toBe(builder.getAddress());
   });
@@ -97,7 +101,7 @@ describe('OrderBuilder', () => {
 
     const funderAddress = '0xabcdef1234567890abcdef1234567890abcdef12';
     const builder = new OrderBuilder(
-      TEST_PRIVATE_KEY,
+      createTestSigner(),
       POLYGON_CHAIN_ID,
       SignatureType.EOA,
       funderAddress
@@ -113,7 +117,7 @@ describe('OrderBuilder', () => {
         '../../src/clients/order-builder.js'
       );
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '12345678901234567890',
@@ -145,7 +149,7 @@ describe('OrderBuilder', () => {
         '../../src/clients/order-builder.js'
       );
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -163,7 +167,7 @@ describe('OrderBuilder', () => {
         '../../src/clients/order-builder.js'
       );
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -179,7 +183,7 @@ describe('OrderBuilder', () => {
     it('should set taker to zero address', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -195,7 +199,7 @@ describe('OrderBuilder', () => {
     it('should use default expiration of 1 year', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
       const before = Math.floor(Date.now() / 1000);
 
       const order = await builder.createOrder({
@@ -217,7 +221,7 @@ describe('OrderBuilder', () => {
     it('should use custom expiration when provided', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
       const customExpiration = 1700000000;
 
       const order = await builder.createOrder({
@@ -235,7 +239,7 @@ describe('OrderBuilder', () => {
     it('should calculate amounts correctly for BUY', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -258,7 +262,7 @@ describe('OrderBuilder', () => {
     it('should calculate amounts correctly for SELL', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -280,7 +284,7 @@ describe('OrderBuilder', () => {
     it('should generate unique salts', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order1 = await builder.createOrder({
         tokenId: '123',
@@ -304,7 +308,7 @@ describe('OrderBuilder', () => {
     it('should generate valid EIP-712 signature', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const order = await builder.createOrder({
         tokenId: '123',
@@ -323,7 +327,7 @@ describe('OrderBuilder', () => {
     it('should create multiple orders', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
 
       const orders = await builder.createOrders([
         { tokenId: '123', price: 0.5, size: 100, side: 'BUY', tickSize: '0.01' },
@@ -338,7 +342,7 @@ describe('OrderBuilder', () => {
     it('should handle empty array', async () => {
       const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-      const builder = new OrderBuilder(TEST_PRIVATE_KEY);
+      const builder = new OrderBuilder(createTestSigner());
       const orders = await builder.createOrders([]);
 
       expect(orders).toHaveLength(0);
@@ -347,12 +351,13 @@ describe('OrderBuilder', () => {
 });
 
 describe('Singleton behavior', () => {
-  it('should create OrderBuilder with valid private key', async () => {
+  it('should create OrderBuilder with valid signer', async () => {
     const { OrderBuilder } = await import('../../src/clients/order-builder.js');
 
-    // Test that OrderBuilder can be instantiated with a valid key
+    // Test that OrderBuilder can be instantiated with a valid signer
     const TEST_KEY = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
-    const builder = new OrderBuilder(TEST_KEY);
+    const signer = new EoaSigner(TEST_KEY);
+    const builder = new OrderBuilder(signer);
 
     expect(builder.getAddress()).toMatch(/^0x[a-fA-F0-9]{40}$/);
   });

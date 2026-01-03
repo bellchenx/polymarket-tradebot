@@ -1,7 +1,7 @@
 import { CLOB_REST_URL } from '../config.js';
 import { createChildLogger } from '../logger.js';
 import { sanitizeErrorMessage, ValidationError } from '../errors.js';
-import { generateL2Headers } from './auth.js';
+import { generateL2HeadersAsync } from './auth.js';
 import {
   getMinOrderSize,
   createSingleton,
@@ -153,7 +153,7 @@ export class ClobRestClient {
         await this.syncServerTime();
       }
       const timestamp = this.getAuthTimestamp();
-      const authHeaders = generateL2Headers(method, path, body, timestamp);
+      const authHeaders = await generateL2HeadersAsync(method, path, body, timestamp);
       Object.assign(headers, authHeaders);
     }
 

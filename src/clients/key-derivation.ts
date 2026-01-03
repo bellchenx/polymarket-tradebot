@@ -242,3 +242,124 @@ export function getAddressFromPrivateKey(privateKey: string): string {
   const wallet = new ethers.Wallet(privateKey);
   return wallet.address;
 }
+
+// =============================================================================
+// Signer-based API Key Functions (for Turnkey support)
+// =============================================================================
+
+import type { Signer } from './signer.js';
+
+/**
+ * Create new API credentials using a Signer
+ */
+export async function createApiKeyWithSigner(
+  signer: Signer,
+  nonce: number = CREATE_API_KEY_NONCE
+): Promise<L2Credentials> {
+  const address = signer.getAddress();
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+
+  // Sign the nonce for new key creation
+  const messageToSign = `${timestamp}${nonce}`;
+  const signature = await signer.signMessage(messageToSign);
+
+  logger.info({ address }, 'Creating new API key via signer');
+
+  const response = await fetch(`${CLOB_REST_URL}/auth/api-key`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildL1Headers(timestamp, signature, address, nonce),
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new CredentialError(
+      `Failed to create API key: ${response.status} ${sanitizeErrorMessage(errorText)}`
+    );
+  }
+
+  const data = await response.json() as CreateApiKeyResponse;
+
+  logger.info({ address }, 'API key created successfully via signer');
+
+  return {
+    apiKey: data.apiKey,
+    secret: data.secret,
+    passphrase: data.passphrase,
+  };
+}
+
+/**
+ * Derive API credentials using a Signer
+ */
+export async function deriveApiKeyWithSigner(signer: Signer): Promise<L2Credentials> {
+  const address = signer.getAddress();
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+
+  // Sign the derive message
+  const signature = await signer.signMessage(DERIVE_API_KEY_MESSAGE);
+
+  logger.info({ address }, 'Deriving API key via signer');
+
+  const response = await fetch(`${CLOB_REST_URL}/auth/derive-api-key`, {
+    method: 'GET',
+    headers: {
+      ...buildL1Headers(timestamp, signature, address),
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new CredentialError(
+      `Failed to derive API key: ${response.status} ${sanitizeErrorMessage(errorText)}`
+    );
+  }
+
+  const data = await response.json() as DeriveApiKeyResponse;
+
+  logger.info({ address }, 'API key derived successfully via signer');
+
+  return {
+    apiKey: data.apiKey,
+    secret: data.secret,
+    passphrase: data.passphrase,
+  };
+}
+
+/**
+ * Create or derive API credentials using a Signer
+ *
+ * Attempts to create new credentials first, then falls back to deriving existing ones.
+ */
+export async function createOrDeriveApiKeyWithSigner(signer: Signer): Promise<L2Credentials> {
+  try {
+    // Try to create new key first
+    return await createApiKeyWithSigner(signer);
+  } catch (createError) {
+    logger.info('Create API key failed, trying to derive existing key');
+
+    try {
+      // Fall back to deriving existing key
+      return await deriveApiKeyWithSigner(signer);
+    } catch (deriveError) {
+      // Sanitize error messages to avoid leaking sensitive data
+      const createMsg = sanitizeErrorMessage(
+        createError instanceof Error ? createError.message : String(createError)
+      );
+      const deriveMsg = sanitizeErrorMessage(
+        deriveError instanceof Error ? deriveError.message : String(deriveError)
+      );
+
+      logger.error(
+        { createError: createMsg, deriveError: deriveMsg },
+        'Failed to create or derive API key via signer'
+      );
+
+      throw new CredentialError(
+        `Failed to obtain API credentials. Create: ${createMsg}, Derive: ${deriveMsg}`
+      );
+    }
+  }
+}

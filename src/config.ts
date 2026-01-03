@@ -5,13 +5,20 @@ import { ConfigError } from './errors.js';
 dotenvConfig();
 
 const envSchema = z.object({
-  // Polymarket L2 Credentials (optional for CLI commands)
+  // Polymarket L2 Credentials (optional - can be derived from Turnkey)
   poly: z.object({
     address: z.string().default(''),
     apiKey: z.string().default(''),
     secret: z.string().default(''),
     passphrase: z.string().default(''),
-    // Note: privateKey is NOT stored in config - loaded on-demand for security
+  }),
+
+  // Turnkey Configuration (secure remote signing)
+  turnkey: z.object({
+    apiPublicKey: z.string().default(''),
+    apiPrivateKey: z.string().default(''),
+    organizationId: z.string().default(''),
+    walletAddress: z.string().default(''),
   }),
 
   // Database
@@ -66,6 +73,12 @@ function parseEnv(): Config {
       apiKey: process.env.POLY_API_KEY ?? '',
       secret: process.env.POLY_SECRET ?? '',
       passphrase: process.env.POLY_PASSPHRASE ?? '',
+    },
+    turnkey: {
+      apiPublicKey: process.env.TURNKEY_API_PUBLIC_KEY ?? '',
+      apiPrivateKey: process.env.TURNKEY_API_PRIVATE_KEY ?? '',
+      organizationId: process.env.TURNKEY_ORGANIZATION_ID ?? '',
+      walletAddress: process.env.TURNKEY_WALLET_ADDRESS ?? '',
     },
     database: {
       path: process.env.DATABASE_PATH ?? './data/tradebot.db',
@@ -205,4 +218,47 @@ export function hasPrivateKey(): boolean {
 
   const cleanKey = privateKey.startsWith('0x') ? privateKey.slice(2) : privateKey;
   return /^[a-fA-F0-9]{64}$/.test(cleanKey);
+}
+
+// =============================================================================
+// Turnkey Configuration
+// =============================================================================
+
+/**
+ * Check if Turnkey is configured
+ */
+export function hasTurnkeyConfig(): boolean {
+  const config = getConfig();
+  return !!(
+    config.turnkey.apiPublicKey &&
+    config.turnkey.apiPrivateKey &&
+    config.turnkey.organizationId &&
+    config.turnkey.walletAddress
+  );
+}
+
+/**
+ * Get Turnkey configuration
+ * @throws ConfigError if Turnkey is not configured
+ */
+export function getTurnkeyConfig(): {
+  apiPublicKey: string;
+  apiPrivateKey: string;
+  organizationId: string;
+  walletAddress: string;
+} {
+  const config = getConfig();
+
+  if (!hasTurnkeyConfig()) {
+    throw new ConfigError(
+      'Turnkey not configured. Set TURNKEY_API_PUBLIC_KEY, TURNKEY_API_PRIVATE_KEY, TURNKEY_ORGANIZATION_ID, and TURNKEY_WALLET_ADDRESS in .env'
+    );
+  }
+
+  return {
+    apiPublicKey: config.turnkey.apiPublicKey,
+    apiPrivateKey: config.turnkey.apiPrivateKey,
+    organizationId: config.turnkey.organizationId,
+    walletAddress: config.turnkey.walletAddress,
+  };
 }

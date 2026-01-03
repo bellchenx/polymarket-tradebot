@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getConfig } from '../config.js';
 import { AuthError } from '../errors.js';
+import { getCredentials, canDeriveCredentials } from './credential-manager.js';
 import type { L2Credentials, L2Headers } from './types.js';
 
 /**
@@ -87,7 +88,7 @@ export function getWSAuthCredentials(): L2Credentials {
 }
 
 /**
- * Verify that L2 credentials are configured
+ * Verify that L2 credentials are configured (checks .env values)
  */
 export function hasL2Credentials(): boolean {
   const config = getConfig();
@@ -97,4 +98,71 @@ export function hasL2Credentials(): boolean {
     config.poly.secret &&
     config.poly.passphrase
   );
+}
+
+/**
+ * Check if credentials are available (either from .env or can be derived)
+ */
+export function hasL2CredentialsOrCanDerive(): boolean {
+  return hasL2Credentials() || canDeriveCredentials();
+}
+
+// =============================================================================
+// Async credential functions (auto-derive from POLY_PRIVATE_KEY)
+// =============================================================================
+
+/**
+ * Generate L2 authentication headers, auto-deriving credentials if needed.
+ * Use this instead of generateL2Headers when credentials may need derivation.
+ */
+export async function generateL2HeadersAsync(
+  method: string,
+  path: string,
+  body?: string,
+  timestamp?: string
+): Promise<L2Headers> {
+  // Try to use .env credentials first
+  if (hasL2Credentials()) {
+    return generateL2Headers(method, path, body, timestamp);
+  }
+
+  // Auto-derive credentials from private key
+  const creds = await getCredentials();
+  const ts = timestamp ?? Math.floor(Date.now() / 1000).toString();
+  const message = ts + method.toUpperCase() + path + (body ?? '');
+
+  const signature = crypto
+    .createHmac('sha256', creds.secret)
+    .update(message)
+    .digest('base64');
+
+  const urlSafeSignature = toUrlSafeBase64(signature);
+
+  return {
+    'POLY-ADDRESS': creds.address,
+    'POLY-SIGNATURE': urlSafeSignature,
+    'POLY-TIMESTAMP': ts,
+    'POLY-API-KEY': creds.apiKey,
+    'POLY-PASSPHRASE': creds.passphrase,
+  };
+}
+
+/**
+ * Get credentials for WebSocket authentication, auto-deriving if needed.
+ */
+export async function getWSAuthCredentialsAsync(): Promise<L2Credentials & { address: string }> {
+  const config = getConfig();
+
+  // Try to use .env credentials first
+  if (hasL2Credentials()) {
+    return {
+      address: config.poly.address,
+      apiKey: config.poly.apiKey,
+      secret: config.poly.secret,
+      passphrase: config.poly.passphrase,
+    };
+  }
+
+  // Auto-derive credentials from private key
+  return getCredentials();
 }

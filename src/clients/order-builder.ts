@@ -6,9 +6,9 @@
  */
 
 import { ethers } from 'ethers';
-import { getPrivateKey } from '../config.js';
 import { createChildLogger } from '../logger.js';
-import { calculateOrderAmounts, createSingleton } from '../utils.js';
+import { calculateOrderAmounts } from '../utils.js';
+import type { Signer } from './signer.js';
 import type { OrderSide, TickSize, SignedOrderData } from './types.js';
 
 const logger = createChildLogger({ module: 'order-builder' });
@@ -121,18 +121,20 @@ function getExchangeAddress(negRisk: boolean): string {
  * OrderBuilder class for creating and signing orders
  */
 export class OrderBuilder {
-  private readonly wallet: ethers.Wallet;
+  private readonly signer: Signer;
+  private readonly signerAddress: string;
   private readonly chainId: number;
   private readonly signatureType: SignatureType;
   private readonly funderAddress?: string;
 
   constructor(
-    privateKey: string,
+    signer: Signer,
     chainId: number = POLYGON_CHAIN_ID,
     signatureType: SignatureType = SignatureType.EOA,
     funderAddress?: string
   ) {
-    this.wallet = new ethers.Wallet(privateKey);
+    this.signer = signer;
+    this.signerAddress = signer.getAddress();
     this.chainId = chainId;
     this.signatureType = signatureType;
     this.funderAddress = funderAddress;
@@ -144,7 +146,7 @@ export class OrderBuilder {
    * @returns The wallet's Ethereum address (0x...)
    */
   getAddress(): string {
-    return this.wallet.address;
+    return this.signerAddress;
   }
 
   /**
@@ -154,7 +156,7 @@ export class OrderBuilder {
    * @returns The maker Ethereum address (0x...)
    */
   getMakerAddress(): string {
-    return this.funderAddress ?? this.wallet.address;
+    return this.funderAddress ?? this.signerAddress;
   }
 
   /**
@@ -181,7 +183,7 @@ export class OrderBuilder {
     const orderData: OrderData = {
       salt: generateSalt(),
       maker: this.getMakerAddress(),
-      signer: this.wallet.address,
+      signer: this.signerAddress,
       taker: ethers.ZeroAddress, // Anyone can fill
       tokenId,
       makerAmount,
@@ -252,7 +254,8 @@ export class OrderBuilder {
       signatureType: orderData.signatureType,
     };
 
-    const signature = await this.wallet.signTypedData(domain, ORDER_TYPES, typedData);
+    // Use the abstract signer interface for signing
+    const signature = await this.signer.signTypedData(domain, ORDER_TYPES, typedData);
 
     return signature;
   }
@@ -265,22 +268,91 @@ export class OrderBuilder {
   }
 }
 
-// Singleton using createSingleton pattern
-const orderBuilderSingleton = createSingleton(
-  () => {
-    // Load private key on-demand (throws CredentialError if not configured)
-    const privateKey = getPrivateKey();
-    return new OrderBuilder(privateKey, POLYGON_CHAIN_ID, SignatureType.EOA);
+// =============================================================================
+// Factory and Singleton Management
+// =============================================================================
+
+import { EoaSigner, type Signer as SignerInterface } from './signer.js';
+import { getPrivateKey, hasPrivateKey, hasTurnkeyConfig } from '../config.js';
+
+// Cached order builder instance
+let cachedOrderBuilder: OrderBuilder | null = null;
+let initializationPromise: Promise<OrderBuilder> | null = null;
+
+/**
+ * Create a signer based on configuration
+ * Prefers Turnkey if configured, falls back to local private key
+ */
+async function createSigner(): Promise<SignerInterface> {
+  // Check for Turnkey configuration first (recommended)
+  if (hasTurnkeyConfig()) {
+    // Dynamic import to avoid loading Turnkey deps if not needed
+    const { TurnkeySigner } = await import('./turnkey-signer.js');
+    return TurnkeySigner.create();
   }
-);
+
+  // Fall back to local private key (legacy)
+  if (hasPrivateKey()) {
+    const privateKey = getPrivateKey();
+    return new EoaSigner(privateKey);
+  }
+
+  throw new Error(
+    'No signing method configured. Set either Turnkey credentials (TURNKEY_*) or POLY_PRIVATE_KEY in .env'
+  );
+}
+
+/**
+ * Initialize the order builder
+ * This is async because TurnkeySigner creation requires API calls
+ */
+async function initializeOrderBuilder(): Promise<OrderBuilder> {
+  const signer = await createSigner();
+  return new OrderBuilder(signer, POLYGON_CHAIN_ID, SignatureType.EOA);
+}
 
 /**
  * Get or create the order builder singleton
- * Private key is loaded on-demand from environment for security
+ * Returns a promise that resolves to the OrderBuilder
  */
-export const getOrderBuilder = orderBuilderSingleton.get;
+export async function getOrderBuilder(): Promise<OrderBuilder> {
+  // Return cached instance if available
+  if (cachedOrderBuilder) {
+    return cachedOrderBuilder;
+  }
+
+  // If initialization is in progress, wait for it
+  if (initializationPromise) {
+    return initializationPromise;
+  }
+
+  // Start initialization
+  initializationPromise = initializeOrderBuilder();
+
+  try {
+    cachedOrderBuilder = await initializationPromise;
+    return cachedOrderBuilder;
+  } finally {
+    initializationPromise = null;
+  }
+}
 
 /**
  * Reset the order builder singleton (for testing or key rotation)
  */
-export const resetOrderBuilder = orderBuilderSingleton.reset;
+export function resetOrderBuilder(): void {
+  cachedOrderBuilder = null;
+  initializationPromise = null;
+}
+
+/**
+ * Create an OrderBuilder with a specific signer (for testing)
+ */
+export function createOrderBuilderWithSigner(
+  signer: SignerInterface,
+  chainId: number = POLYGON_CHAIN_ID,
+  signatureType: SignatureType = SignatureType.EOA,
+  funderAddress?: string
+): OrderBuilder {
+  return new OrderBuilder(signer, chainId, signatureType, funderAddress);
+}

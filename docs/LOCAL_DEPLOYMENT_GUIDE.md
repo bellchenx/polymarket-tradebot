@@ -17,13 +17,45 @@ cd ~/polymarket-tradebot
 # Install dependencies
 pnpm install
 
-# Verify installation - should show 266 tests passing
+# Verify installation - should show 561 tests passing
 pnpm test:run
 ```
 
 ## Step 2: Configure Environment
 
-### Option A: With Existing L2 Credentials
+### Option A: Turnkey (Recommended - Secure Remote Signing)
+
+Turnkey stores your private key in AWS Nitro Enclaves, so it never touches your local machine. This is the most secure option for production use.
+
+**Setup Turnkey:**
+
+1. Create a Turnkey account at https://app.turnkey.com
+2. Create an organization and a wallet
+3. Generate API credentials (public/private key pair)
+4. Note your organization ID and wallet address
+
+```bash
+# Copy the example environment file
+cp .env.example .env
+
+# Edit .env with your Turnkey credentials
+```
+
+Required environment variables:
+```bash
+# Turnkey Configuration
+TURNKEY_API_PUBLIC_KEY=02...your-public-key
+TURNKEY_API_PRIVATE_KEY=...your-private-key
+TURNKEY_ORGANIZATION_ID=org-xxx-xxx
+TURNKEY_WALLET_ADDRESS=0xYourWalletAddress
+
+# Start in paper mode for testing
+MODE=paper
+```
+
+The bot will automatically derive L2 API credentials from Turnkey on first run. These are cached locally for subsequent runs.
+
+### Option B: With Existing L2 Credentials
 
 If you already have Polymarket API credentials (from using the official client):
 
@@ -48,41 +80,24 @@ POLY_PASSPHRASE=your-passphrase
 MODE=paper
 ```
 
-### Option B: Derive Credentials from Private Key
+### Option C: Local Private Key (Testing Only)
+
+**WARNING**: This stores your private key on disk. Only use for testing with small amounts!
 
 If you need to create/derive credentials from your wallet private key:
 
 ```bash
-# Create a script to derive credentials
-cat > scripts/derive-credentials.ts << 'EOF'
-import { createOrDeriveApiKey, getAddressFromPrivateKey } from '../src/clients/key-derivation.js';
+# Copy the example environment file
+cp .env.example .env
 
-const privateKey = process.env.POLY_PRIVATE_KEY;
+# Add your private key (for testing only!)
+POLY_PRIVATE_KEY=0xYourPrivateKey
 
-if (!privateKey) {
-  console.error('Set POLY_PRIVATE_KEY environment variable');
-  process.exit(1);
-}
-
-async function main() {
-  const address = getAddressFromPrivateKey(privateKey);
-  console.log('Wallet Address:', address);
-
-  const credentials = await createOrDeriveApiKey(privateKey);
-
-  console.log('\n=== Add these to your .env file ===\n');
-  console.log(`POLY_ADDRESS=${address}`);
-  console.log(`POLY_API_KEY=${credentials.apiKey}`);
-  console.log(`POLY_SECRET=${credentials.secret}`);
-  console.log(`POLY_PASSPHRASE=${credentials.passphrase}`);
-}
-
-main().catch(console.error);
-EOF
-
-# Run the script (one-time only)
-POLY_PRIVATE_KEY=0xYourPrivateKey pnpm tsx scripts/derive-credentials.ts
+# Start in paper mode for testing
+MODE=paper
 ```
+
+The bot will automatically derive L2 API credentials from the private key on first run.
 
 **IMPORTANT**: Never commit your private key or .env file to version control.
 
@@ -361,7 +376,7 @@ SELECT * FROM kri_snapshots ORDER BY timestamp DESC LIMIT 10;
 
 Before going live, verify:
 
-- [ ] All 266 tests pass (`pnpm test:run`)
+- [ ] All 561 tests pass (`pnpm test:run`)
 - [ ] Paper mode runs for at least 1 hour without errors
 - [ ] Status command works (`pnpm run status`)
 - [ ] Halt/resume commands work
