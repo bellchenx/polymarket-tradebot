@@ -132,6 +132,26 @@ export interface KRISnapshotRow {
   paper: number;
 }
 
+// Runtime config type
+export interface RuntimeConfigRow {
+  key: string;
+  value: string;
+  description: string | null;
+  updated_at: number;
+}
+
+// Tracked market type
+export interface TrackedMarketRow {
+  id: number;
+  market_id: string;
+  condition_id: string;
+  token_id_yes: string;
+  token_id_no: string;
+  slug: string | null;
+  added_at: number;
+  active: number;
+}
+
 // Prepared statements cache
 let stmts: {
   insertMarket?: Database.Statement;
@@ -159,6 +179,18 @@ let stmts: {
   upsertDailyPnl?: Database.Statement;
   insertKRISnapshot?: Database.Statement;
   getRecentKRISnapshots?: Database.Statement;
+  // Runtime config
+  getRuntimeConfig?: Database.Statement;
+  getAllRuntimeConfig?: Database.Statement;
+  setRuntimeConfig?: Database.Statement;
+  deleteRuntimeConfig?: Database.Statement;
+  // Tracked markets
+  getTrackedMarket?: Database.Statement;
+  getActiveTrackedMarkets?: Database.Statement;
+  getAllTrackedMarkets?: Database.Statement;
+  addTrackedMarket?: Database.Statement;
+  removeTrackedMarket?: Database.Statement;
+  setTrackedMarketActive?: Database.Statement;
 } = {};
 
 function getStmts() {
@@ -242,7 +274,7 @@ function getStmts() {
     upsertDailyPnl: db.prepare(`
       INSERT INTO daily_pnl (date, realized_pnl, unrealized_pnl, trades_count, win_count, loss_count, paper)
       VALUES (@date, @realized_pnl, @unrealized_pnl, @trades_count, @win_count, @loss_count, @paper)
-      ON CONFLICT(date) DO UPDATE SET
+      ON CONFLICT(date, paper) DO UPDATE SET
         realized_pnl = @realized_pnl,
         unrealized_pnl = @unrealized_pnl,
         trades_count = @trades_count,
@@ -257,6 +289,28 @@ function getStmts() {
       VALUES (@timestamp, @fill_rate, @partial_fill_rate, @spread_availability, @avg_slippage, @sharpe_ratio_7d, @depth_ratio, @paper)
     `),
     getRecentKRISnapshots: db.prepare('SELECT * FROM kri_snapshots WHERE paper = ? ORDER BY timestamp DESC LIMIT ?'),
+
+    // Runtime Config
+    getRuntimeConfig: db.prepare('SELECT * FROM runtime_config WHERE key = ?'),
+    getAllRuntimeConfig: db.prepare('SELECT * FROM runtime_config ORDER BY key'),
+    setRuntimeConfig: db.prepare(`
+      INSERT INTO runtime_config (key, value, description)
+      VALUES (@key, @value, @description)
+      ON CONFLICT(key) DO UPDATE SET value = @value, description = @description, updated_at = unixepoch()
+    `),
+    deleteRuntimeConfig: db.prepare('DELETE FROM runtime_config WHERE key = ?'),
+
+    // Tracked Markets
+    getTrackedMarket: db.prepare('SELECT * FROM tracked_markets WHERE market_id = ?'),
+    getActiveTrackedMarkets: db.prepare('SELECT * FROM tracked_markets WHERE active = 1 ORDER BY added_at'),
+    getAllTrackedMarkets: db.prepare('SELECT * FROM tracked_markets ORDER BY added_at'),
+    addTrackedMarket: db.prepare(`
+      INSERT INTO tracked_markets (market_id, condition_id, token_id_yes, token_id_no, slug)
+      VALUES (@market_id, @condition_id, @token_id_yes, @token_id_no, @slug)
+      ON CONFLICT(market_id) DO UPDATE SET active = 1
+    `),
+    removeTrackedMarket: db.prepare('UPDATE tracked_markets SET active = 0 WHERE market_id = ?'),
+    setTrackedMarketActive: db.prepare('UPDATE tracked_markets SET active = @active WHERE market_id = @market_id'),
   };
 
   return stmts;
@@ -444,5 +498,77 @@ export function insertKRISnapshot(snapshot: {
 
 export function getRecentKRISnapshots(limit: number = 100, paper: boolean = false): KRISnapshotRow[] {
   return queryAll<KRISnapshotRow>(getStmts().getRecentKRISnapshots!, paper ? 1 : 0, limit);
+}
+
+// =============================================================================
+// Runtime Config Queries
+// =============================================================================
+
+export function getRuntimeConfig(key: string): string | undefined {
+  const row = queryOne<RuntimeConfigRow>(getStmts().getRuntimeConfig!, key);
+  return row?.value;
+}
+
+export function getRuntimeConfigRow(key: string): RuntimeConfigRow | undefined {
+  return queryOne<RuntimeConfigRow>(getStmts().getRuntimeConfig!, key);
+}
+
+export function getAllRuntimeConfig(): RuntimeConfigRow[] {
+  return queryAll<RuntimeConfigRow>(getStmts().getAllRuntimeConfig!);
+}
+
+export function setRuntimeConfig(key: string, value: string, description?: string): void {
+  execute(getStmts().setRuntimeConfig!, {
+    key,
+    value,
+    description: description ?? null,
+  });
+}
+
+export function deleteRuntimeConfig(key: string): void {
+  getStmts().deleteRuntimeConfig!.run(key);
+}
+
+// =============================================================================
+// Tracked Markets Queries
+// =============================================================================
+
+export function getTrackedMarket(marketId: string): TrackedMarketRow | undefined {
+  return queryOne<TrackedMarketRow>(getStmts().getTrackedMarket!, marketId);
+}
+
+export function getActiveTrackedMarkets(): TrackedMarketRow[] {
+  return queryAll<TrackedMarketRow>(getStmts().getActiveTrackedMarkets!);
+}
+
+export function getAllTrackedMarkets(): TrackedMarketRow[] {
+  return queryAll<TrackedMarketRow>(getStmts().getAllTrackedMarkets!);
+}
+
+export function addTrackedMarket(market: {
+  market_id: string;
+  condition_id: string;
+  token_id_yes: string;
+  token_id_no: string;
+  slug?: string;
+}): void {
+  execute(getStmts().addTrackedMarket!, {
+    market_id: market.market_id,
+    condition_id: market.condition_id,
+    token_id_yes: market.token_id_yes,
+    token_id_no: market.token_id_no,
+    slug: market.slug ?? null,
+  });
+}
+
+export function removeTrackedMarket(marketId: string): void {
+  getStmts().removeTrackedMarket!.run(marketId);
+}
+
+export function setTrackedMarketActive(marketId: string, active: boolean): void {
+  execute(getStmts().setTrackedMarketActive!, {
+    market_id: marketId,
+    active: active ? 1 : 0,
+  });
 }
 

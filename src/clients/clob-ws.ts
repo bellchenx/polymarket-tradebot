@@ -5,6 +5,7 @@ import { createChildLogger } from '../logger.js';
 import { getWSAuthCredentialsAsync } from './auth.js';
 import { WebSocketError } from '../errors.js';
 import { createSingleton } from '../utils.js';
+import { metrics, METRIC_NAMES } from '../perf/index.js';
 import {
   WS_HEARTBEAT_INTERVAL_MS,
   RECONNECT_BASE_DELAY_MS,
@@ -100,12 +101,21 @@ export class ClobWSClient extends EventEmitter {
   }
 
   private handleMarketMessage(data: WebSocket.Data): void {
+    const start = process.hrtime.bigint();
+    metrics.inc(METRIC_NAMES.WS_MESSAGES_RECEIVED);
+
     try {
+      // Measure JSON parsing + Zod validation together
+      // This captures the full deserialization cost which is what matters for latency
+      const parseStart = process.hrtime.bigint();
       const rawData = JSON.parse(data.toString());
 
-      // Validate message using Zod schema
+      // Validate message using Zod schema (included in parse timing)
       const message = parseWSMessage(rawData);
+      metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
+
       if (!message) {
+        metrics.inc(METRIC_NAMES.WS_MESSAGES_INVALID);
         this.logger.warn(
           { data: data.toString().slice(0, 200) },
           'Invalid WebSocket message format - validation failed'
@@ -115,9 +125,11 @@ export class ClobWSClient extends EventEmitter {
 
       switch (message.type) {
         case 'book':
+          metrics.inc(METRIC_NAMES.WS_BOOK_MESSAGE);
           this.emit('book', message);
           break;
         case 'price_change':
+          metrics.inc(METRIC_NAMES.WS_PRICE_CHANGE_MESSAGE);
           this.emit('price_change', message);
           break;
         case 'last_trade_price':
@@ -150,6 +162,9 @@ export class ClobWSClient extends EventEmitter {
           this.emit('market:error', new WebSocketError(message.message, this.marketState));
           break;
       }
+
+      // Record total message handling time
+      metrics.histogram(METRIC_NAMES.WS_MESSAGE_HANDLE).recordDuration(start);
     } catch (error) {
       this.logger.error(
         { error: error instanceof Error ? error.message : String(error), data: data.toString().slice(0, 200) },

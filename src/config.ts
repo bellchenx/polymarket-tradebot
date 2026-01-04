@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readFileSync, existsSync } from 'fs';
 import { config as dotenvConfig } from 'dotenv';
 import { ConfigError } from './errors.js';
 
@@ -229,11 +230,52 @@ export function hasPrivateKey(): boolean {
  */
 export function hasTurnkeyConfig(): boolean {
   const config = getConfig();
+  const hasPrivateKey = !!(
+    config.turnkey.apiPrivateKey ||
+    process.env.TURNKEY_API_PRIVATE_KEY_FILE
+  );
   return !!(
     config.turnkey.apiPublicKey &&
-    config.turnkey.apiPrivateKey &&
+    hasPrivateKey &&
     config.turnkey.organizationId &&
     config.turnkey.walletAddress
+  );
+}
+
+/**
+ * Read the Turnkey API private key from file or environment.
+ * Supports TURNKEY_API_PRIVATE_KEY_FILE for secure file-based key storage.
+ *
+ * @returns The private key string
+ * @throws ConfigError if no key is configured or file cannot be read
+ */
+function readTurnkeyPrivateKey(): string {
+  // Priority 1: Read from file path
+  const keyFilePath = process.env.TURNKEY_API_PRIVATE_KEY_FILE;
+  if (keyFilePath) {
+    if (!existsSync(keyFilePath)) {
+      throw new ConfigError(`Turnkey private key file not found: ${keyFilePath}`);
+    }
+    try {
+      const keyContent = readFileSync(keyFilePath, 'utf-8').trim();
+      if (!keyContent) {
+        throw new ConfigError(`Turnkey private key file is empty: ${keyFilePath}`);
+      }
+      return keyContent;
+    } catch (error) {
+      if (error instanceof ConfigError) throw error;
+      throw new ConfigError(`Failed to read Turnkey private key file: ${keyFilePath}`);
+    }
+  }
+
+  // Priority 2: Use direct environment variable
+  const directKey = process.env.TURNKEY_API_PRIVATE_KEY;
+  if (directKey) {
+    return directKey;
+  }
+
+  throw new ConfigError(
+    'Turnkey private key not configured. Set TURNKEY_API_PRIVATE_KEY_FILE (recommended) or TURNKEY_API_PRIVATE_KEY in .env'
   );
 }
 
@@ -251,13 +293,13 @@ export function getTurnkeyConfig(): {
 
   if (!hasTurnkeyConfig()) {
     throw new ConfigError(
-      'Turnkey not configured. Set TURNKEY_API_PUBLIC_KEY, TURNKEY_API_PRIVATE_KEY, TURNKEY_ORGANIZATION_ID, and TURNKEY_WALLET_ADDRESS in .env'
+      'Turnkey not configured. Set TURNKEY_API_PUBLIC_KEY, TURNKEY_API_PRIVATE_KEY (or _FILE), TURNKEY_ORGANIZATION_ID, and TURNKEY_WALLET_ADDRESS in .env'
     );
   }
 
   return {
     apiPublicKey: config.turnkey.apiPublicKey,
-    apiPrivateKey: config.turnkey.apiPrivateKey,
+    apiPrivateKey: readTurnkeyPrivateKey(),
     organizationId: config.turnkey.organizationId,
     walletAddress: config.turnkey.walletAddress,
   };

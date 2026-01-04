@@ -521,13 +521,16 @@ export class ClobRestClient {
 
   /**
    * Get order books for multiple tokens in batch
-   * Per official docs: GET /books with token_ids array
+   * Per official docs: POST /books with array of {token_id} objects
    */
   async getOrderBooks(tokenIds: string[]): Promise<BookResponse[]> {
     this.assertValidTokenIds(tokenIds, 'token_ids');
-    const params = new URLSearchParams();
-    tokenIds.forEach(id => params.append('token_ids', id));
-    return this.fetch<BookResponse[]>(`/books?${params.toString()}`);
+    // Use POST with array of objects per Python client reference
+    const body = tokenIds.map(token_id => ({ token_id }));
+    return this.fetch<BookResponse[]>('/books', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 
   /**

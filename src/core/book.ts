@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import { createChildLogger } from '../logger.js';
 import { createSingleton } from '../utils.js';
+import { metrics, METRIC_NAMES } from '../perf/index.js';
 import type {
   LocalOrderBook,
   WSBookMessage,
@@ -60,6 +61,8 @@ export class OrderBookManager extends EventEmitter {
    * Apply a full order book snapshot
    */
   applySnapshot(message: WSBookMessage): void {
+    const start = process.hrtime.bigint();
+
     const book: LocalOrderBook = {
       assetId: message.asset_id,
       marketId: message.market,
@@ -100,6 +103,12 @@ export class OrderBookManager extends EventEmitter {
     }
 
     this.books.set(message.asset_id, book);
+
+    // Record performance metrics
+    metrics.histogram(METRIC_NAMES.BOOK_APPLY_SNAPSHOT).recordDuration(start);
+    metrics.inc(METRIC_NAMES.BOOK_SNAPSHOTS_RECEIVED);
+    metrics.set(METRIC_NAMES.TRACKED_MARKETS, this.books.size);
+
     this.logger.debug(
       { assetId: message.asset_id, bids: book.bids.size, asks: book.asks.size },
       'Applied book snapshot'
@@ -112,6 +121,8 @@ export class OrderBookManager extends EventEmitter {
    * Apply incremental price changes
    */
   applyDelta(message: WSPriceChangeMessage): void {
+    const start = process.hrtime.bigint();
+
     const book = this.books.get(message.asset_id);
     if (!book) {
       this.logger.warn({ assetId: message.asset_id }, 'Received delta for unknown book');
@@ -165,6 +176,11 @@ export class OrderBookManager extends EventEmitter {
     }
 
     book.timestamp = Date.now();
+
+    // Record performance metrics
+    metrics.histogram(METRIC_NAMES.BOOK_APPLY_DELTA).recordDuration(start);
+    metrics.inc(METRIC_NAMES.BOOK_DELTAS_RECEIVED);
+
     this.emit('book:updated', message.asset_id);
   }
 
@@ -247,6 +263,8 @@ export class OrderBookManager extends EventEmitter {
    * Calculate combined spread for YES/NO pair (for arbitrage)
    */
   calculateCombinedSpread(yesAssetId: string, noAssetId: string): SpreadEvent | null {
+    const start = process.hrtime.bigint();
+
     const yesBook = this.books.get(yesAssetId);
     const noBook = this.books.get(noAssetId);
 
@@ -263,6 +281,9 @@ export class OrderBookManager extends EventEmitter {
 
     const combinedAsk = yesAsk + noAsk;
     const cushion = 1 - combinedAsk;
+
+    // Record performance metrics
+    metrics.histogram(METRIC_NAMES.BOOK_CALCULATE_SPREAD).recordDuration(start);
 
     return {
       yesAssetId,
@@ -293,8 +314,13 @@ export class OrderBookManager extends EventEmitter {
    * Get cumulative depth up to a price level
    */
   getCumulativeDepth(assetId: string, targetPrice: number, side: 'ask' | 'bid'): number {
+    const start = process.hrtime.bigint();
+
     const book = this.books.get(assetId);
-    if (!book) return 0;
+    if (!book) {
+      metrics.histogram(METRIC_NAMES.BOOK_GET_CUMULATIVE_DEPTH).recordDuration(start);
+      return 0;
+    }
 
     const map = side === 'ask' ? book.asks : book.bids;
     let total = 0;
@@ -308,6 +334,7 @@ export class OrderBookManager extends EventEmitter {
       }
     }
 
+    metrics.histogram(METRIC_NAMES.BOOK_GET_CUMULATIVE_DEPTH).recordDuration(start);
     return total;
   }
 
@@ -332,6 +359,8 @@ export class OrderBookManager extends EventEmitter {
     side: 'BUY' | 'SELL',
     limitPrice?: number
   ): SimulatedFill {
+    const start = process.hrtime.bigint();
+
     const book = this.books.get(assetId);
 
     if (!book) {
@@ -395,6 +424,9 @@ export class OrderBookManager extends EventEmitter {
 
     const avgFillPrice = totalFilled > 0 ? totalCost / totalFilled : 0;
     const fullFill = remainingSize < 0.0001; // Account for floating point
+
+    // Record performance metrics
+    metrics.histogram(METRIC_NAMES.BOOK_SIMULATE_FILL).recordDuration(start);
 
     return {
       success: totalFilled > 0,

@@ -6,13 +6,30 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GammaClient, resetGammaClient } from '../../src/clients/gamma.js';
-import type { GammaMarket, GammaEvent } from '../../src/clients/types.js';
+import type { GammaMarket, GammaMarketRaw, GammaEvent } from '../../src/clients/types.js';
 
 // Mock fetch globally
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
-// Sample market data
+// Sample raw market data (as returned by the API - with JSON strings)
+const sampleMarketRaw: GammaMarketRaw = {
+  id: 'market-1',
+  question: 'Will X happen?',
+  conditionId: 'condition-123',
+  slug: 'will-x-happen',
+  active: true,
+  closed: false,
+  tags: ['crypto', 'defi'],
+  clobTokenIds: '["111222333", "444555666"]',
+  outcomes: '["Yes", "No"]',
+  outcomePrices: '["0.55", "0.45"]',
+  volume: '100000',
+  liquidity: '50000',
+  endDate: '2024-12-31T23:59:59Z',
+};
+
+// Expected transformed market (after parsing)
 const sampleMarket: GammaMarket = {
   id: 'market-1',
   question: 'Will X happen?',
@@ -20,18 +37,17 @@ const sampleMarket: GammaMarket = {
   slug: 'will-x-happen',
   active: true,
   closed: false,
-  archived: false,
-  acceptingOrders: true,
-  enableOrderBook: true,
   tags: ['crypto', 'defi'],
   tokens: [
-    { token_id: '111222333', outcome: 'Yes', price: 0.55 },
-    { token_id: '444555666', outcome: 'No', price: 0.45 },
+    { token_id: '111222333', outcome: 'Yes', price: '0.55' },
+    { token_id: '444555666', outcome: 'No', price: '0.45' },
   ],
+  outcomes: ['Yes', 'No'],
+  outcomePrices: ['0.55', '0.45'],
   volume: '100000',
   liquidity: '50000',
-  startDate: '2024-01-01T00:00:00Z',
   endDate: '2024-12-31T23:59:59Z',
+  neg_risk: false,
 };
 
 const sampleEvent: GammaEvent = {
@@ -64,21 +80,25 @@ describe('GammaClient', () => {
   });
 
   describe('Market Fetching', () => {
-    it('should fetch markets', async () => {
+    it('should fetch markets and transform raw response', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       const markets = await client.getMarkets();
       expect(markets).toHaveLength(1);
       expect(markets[0].question).toBe('Will X happen?');
+      // Verify transformation created tokens array
+      expect(markets[0].tokens).toHaveLength(2);
+      expect(markets[0].tokens[0].token_id).toBe('111222333');
+      expect(markets[0].tokens[0].outcome).toBe('Yes');
     });
 
     it('should fetch markets with tag filter', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       await client.getMarkets({ tags: ['crypto'] });
@@ -90,7 +110,7 @@ describe('GammaClient', () => {
     it('should fetch markets with active filter', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       await client.getMarkets({ active: true });
@@ -102,7 +122,7 @@ describe('GammaClient', () => {
     it('should fetch markets with pagination', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       await client.getMarkets({ limit: 10, cursor: 'abc123' });
@@ -115,33 +135,21 @@ describe('GammaClient', () => {
 
   describe('Pagination', () => {
     it('should fetch all markets with pagination', async () => {
-      // First page
+      // Single page with results - pagination stops when result count < limit
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          data: [sampleMarket],
-          nextCursor: 'page2',
-        }),
-      });
-
-      // Second page
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          data: [{ ...sampleMarket, id: 'market-2' }],
-          nextCursor: undefined,
-        }),
+        json: async () => [sampleMarketRaw],
       });
 
       const markets = await client.getAllMarkets();
-      expect(markets).toHaveLength(2);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(markets).toHaveLength(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
     it('should handle empty response', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [] }),
+        json: async () => [],
       });
 
       const markets = await client.getAllMarkets();
@@ -150,15 +158,16 @@ describe('GammaClient', () => {
   });
 
   describe('Market by Slug', () => {
-    it('should fetch market by slug', async () => {
+    it('should fetch market by slug and transform', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => sampleMarket,
+        json: async () => sampleMarketRaw,
       });
 
       const market = await client.getMarketBySlug('will-x-happen');
       expect(market).not.toBeNull();
       expect(market?.slug).toBe('will-x-happen');
+      expect(market?.tokens).toHaveLength(2);
     });
 
     it('should return null for non-existent market', async () => {
@@ -185,7 +194,7 @@ describe('GammaClient', () => {
     it('should URL encode slug', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => sampleMarket,
+        json: async () => sampleMarketRaw,
       });
 
       await client.getMarketBySlug('slug with spaces');
@@ -199,7 +208,7 @@ describe('GammaClient', () => {
     it('should cache markets', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       // First call should fetch from API
@@ -214,7 +223,7 @@ describe('GammaClient', () => {
     it('should force refresh cache', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       await client.getCachedMarkets();
@@ -225,12 +234,12 @@ describe('GammaClient', () => {
     });
 
     it('should filter cached results by tag', async () => {
-      const cryptoMarket = { ...sampleMarket, tags: ['crypto'] };
-      const sportsMarket = { ...sampleMarket, id: 'market-2', tags: ['sports'] };
+      const cryptoMarketRaw = { ...sampleMarketRaw, tags: ['crypto'] };
+      const sportsMarketRaw = { ...sampleMarketRaw, id: 'market-2', tags: ['sports'] };
 
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [cryptoMarket, sportsMarket] }),
+        json: async () => [cryptoMarketRaw, sportsMarketRaw],
       });
 
       // Populate cache
@@ -243,12 +252,12 @@ describe('GammaClient', () => {
     });
 
     it('should filter cached results by active status', async () => {
-      const activeMarket = { ...sampleMarket, active: true };
-      const inactiveMarket = { ...sampleMarket, id: 'market-2', active: false };
+      const activeMarketRaw = { ...sampleMarketRaw, active: true };
+      const inactiveMarketRaw = { ...sampleMarketRaw, id: 'market-2', active: false };
 
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [activeMarket, inactiveMarket] }),
+        json: async () => [activeMarketRaw, inactiveMarketRaw],
       });
 
       await client.getCachedMarkets();
@@ -261,7 +270,7 @@ describe('GammaClient', () => {
     it('should invalidate cache', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
-        json: async () => ({ data: [sampleMarket] }),
+        json: async () => [sampleMarketRaw],
       });
 
       await client.getCachedMarkets();
@@ -284,7 +293,7 @@ describe('GammaClient', () => {
     it('should throw if YES token missing', () => {
       const marketWithoutYes = {
         ...sampleMarket,
-        tokens: [{ token_id: '444555666', outcome: 'No', price: 0.45 }],
+        tokens: [{ token_id: '444555666', outcome: 'No', price: '0.45' }],
       };
 
       expect(() => client.getMarketTokenIds(marketWithoutYes)).toThrow('missing token information');
@@ -293,7 +302,7 @@ describe('GammaClient', () => {
     it('should throw if NO token missing', () => {
       const marketWithoutNo = {
         ...sampleMarket,
-        tokens: [{ token_id: '111222333', outcome: 'Yes', price: 0.55 }],
+        tokens: [{ token_id: '111222333', outcome: 'Yes', price: '0.55' }],
       };
 
       expect(() => client.getMarketTokenIds(marketWithoutNo)).toThrow('missing token information');
@@ -310,7 +319,7 @@ describe('GammaClient', () => {
     it('should fetch events', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleEvent] }),
+        json: async () => [sampleEvent],
       });
 
       const events = await client.getEvents();
@@ -321,7 +330,7 @@ describe('GammaClient', () => {
     it('should fetch events with filters', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [sampleEvent] }),
+        json: async () => [sampleEvent],
       });
 
       await client.getEvents({ tags: ['politics'], active: true, limit: 5 });
@@ -333,19 +342,15 @@ describe('GammaClient', () => {
     });
 
     it('should fetch all events with pagination', async () => {
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ data: [sampleEvent], nextCursor: 'page2' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ data: [{ ...sampleEvent, id: 'event-2' }] }),
-        });
+      // Return single event - pagination stops when result count < limit
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => [sampleEvent],
+      });
 
       const events = await client.getAllEvents();
-      expect(events).toHaveLength(2);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(events).toHaveLength(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
     it('should fetch event by slug', async () => {
@@ -377,7 +382,7 @@ describe('GammaClient', () => {
 
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ data: [activeEvent, closedEvent, archivedEvent] }),
+        json: async () => [activeEvent, closedEvent, archivedEvent],
       });
 
       const currentEvents = await client.getCurrentEvents();

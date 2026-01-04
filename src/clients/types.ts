@@ -321,6 +321,25 @@ export function validateWSMessage(data: unknown): WSMessage {
 // Gamma API Types
 // =============================================================================
 
+// Raw API response from Gamma (before transformation)
+export interface GammaMarketRaw {
+  id: string;
+  question: string;
+  slug: string;
+  conditionId: string;
+  outcomes: string; // JSON string like '["Yes", "No"]'
+  outcomePrices: string; // JSON string like '["0.5", "0.5"]'
+  clobTokenIds: string; // JSON string like '["token1", "token2"]'
+  volume: string;
+  liquidity: string;
+  endDate: string;
+  active: boolean;
+  closed: boolean;
+  tags?: string[];
+  neg_risk?: boolean;
+}
+
+// Transformed market with tokens array (for internal use)
 export interface GammaMarket {
   id: string;
   question: string;

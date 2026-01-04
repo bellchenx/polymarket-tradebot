@@ -3,6 +3,7 @@ import { createSingleton } from '../utils.js';
 import { getConfig, isPaperMode } from '../config.js';
 import { getOrderBookManager, type SpreadEvent } from '../core/book.js';
 import { getPositionManager } from '../core/position.js';
+import { metrics, METRIC_NAMES } from '../perf/index.js';
 import type { Signal, Strategy } from './types.js';
 import type { ExecutionOrder } from '../core/execution.js';
 
@@ -103,6 +104,8 @@ export class DualOutcomeStrategy implements Strategy {
    * Evaluate all tracked markets and generate a signal if opportunity found
    */
   evaluate(): Signal | null {
+    const start = process.hrtime.bigint();
+
     if (!this.enabled) {
       return null;
     }
@@ -182,6 +185,8 @@ export class DualOutcomeStrategy implements Strategy {
     }
 
     if (!bestOpportunity) {
+      // Record evaluation time even when no signal generated
+      metrics.histogram(METRIC_NAMES.STRATEGY_EVALUATE).recordDuration(start);
       return null;
     }
 
@@ -230,6 +235,10 @@ export class DualOutcomeStrategy implements Strategy {
       },
       'Arbitrage signal generated'
     );
+
+    // Record performance metrics
+    metrics.histogram(METRIC_NAMES.STRATEGY_EVALUATE).recordDuration(start);
+    metrics.inc(METRIC_NAMES.SIGNALS_GENERATED);
 
     return {
       type: 'BUY',

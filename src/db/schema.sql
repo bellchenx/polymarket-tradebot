@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS bot_state (
 
 -- Daily PnL tracking
 CREATE TABLE IF NOT EXISTS daily_pnl (
-  date TEXT PRIMARY KEY, -- YYYY-MM-DD
+  date TEXT NOT NULL, -- YYYY-MM-DD
   realized_pnl REAL DEFAULT 0,
   unrealized_pnl REAL DEFAULT 0,
   trades_count INTEGER DEFAULT 0,
@@ -101,7 +101,8 @@ CREATE TABLE IF NOT EXISTS daily_pnl (
   loss_count INTEGER DEFAULT 0,
   paper INTEGER DEFAULT 0,
   created_at INTEGER DEFAULT (unixepoch()),
-  updated_at INTEGER DEFAULT (unixepoch())
+  updated_at INTEGER DEFAULT (unixepoch()),
+  PRIMARY KEY (date, paper)
 );
 
 -- KRI snapshots for historical tracking
@@ -117,7 +118,28 @@ CREATE TABLE IF NOT EXISTS kri_snapshots (
   paper INTEGER DEFAULT 0
 );
 
+-- Runtime configuration (persisted settings, not env vars)
+CREATE TABLE IF NOT EXISTS runtime_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  description TEXT,
+  updated_at INTEGER DEFAULT (unixepoch())
+);
+
+-- Tracked markets (runtime managed market subscriptions)
+CREATE TABLE IF NOT EXISTS tracked_markets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market_id TEXT NOT NULL UNIQUE,
+  condition_id TEXT NOT NULL,
+  token_id_yes TEXT NOT NULL,
+  token_id_no TEXT NOT NULL,
+  slug TEXT,
+  added_at INTEGER DEFAULT (unixepoch()),
+  active INTEGER DEFAULT 1
+);
+
 -- Indexes
+CREATE INDEX IF NOT EXISTS idx_tracked_markets_active ON tracked_markets(active);
 CREATE INDEX IF NOT EXISTS idx_orders_market ON orders(market_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at);
