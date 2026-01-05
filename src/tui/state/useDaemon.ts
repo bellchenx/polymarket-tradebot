@@ -13,6 +13,8 @@ import type {
   IPCNotification,
   IPCChannel,
   RuntimeConfig,
+  MetricsSnapshot,
+  CushionData,
 } from '../ipc/protocol.js';
 import { IPC_SOCKET_PATH, isNotification } from '../ipc/protocol.js';
 
@@ -32,6 +34,7 @@ export interface UseDaemonResult {
   // Commands
   halt: (reason?: string) => Promise<void>;
   resume: () => Promise<void>;
+  restart: () => Promise<void>;
   acknowledgeAlert: (alertId: number) => Promise<void>;
   updateConfig: (key: keyof RuntimeConfig, value: string) => Promise<void>;
   addMarket: (tag: string) => Promise<void>;
@@ -44,9 +47,10 @@ export interface UseDaemonResult {
 
   // Data requests
   refreshState: () => Promise<void>;
-  refreshMetrics: () => Promise<void>;
+  refreshMetrics: () => Promise<MetricsSnapshot | null>;
   requestOrderbook: (marketId: string) => Promise<void>;
   getConfig: () => Promise<RuntimeConfig>;
+  getCushions: () => Promise<{ cushions: CushionData[]; feeRate: number; cushionMin: number } | null>;
 }
 
 const DEFAULT_RECONNECT_INTERVAL = 5000; // 5 seconds
@@ -194,6 +198,13 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     }
   }, [sendRequest]);
 
+  const restart = useCallback(async () => {
+    const response = await sendRequest({ type: 'RESTART' });
+    if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+  }, [sendRequest]);
+
   const acknowledgeAlert = useCallback(
     async (alertId: number) => {
       const response = await sendRequest({
@@ -286,13 +297,15 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     }
   }, [sendRequest, dispatch]);
 
-  const refreshMetrics = useCallback(async () => {
+  const refreshMetrics = useCallback(async (): Promise<MetricsSnapshot | null> => {
     const response = await sendRequest({ type: 'GET_METRICS' });
     if (response.type === 'METRICS') {
       dispatch({ type: 'SET_METRICS', metrics: response.metrics });
+      return response.metrics;
     } else if (response.type === 'ERROR') {
       throw new Error(response.message);
     }
+    return null;
   }, [sendRequest, dispatch]);
 
   const requestOrderbook = useCallback(
@@ -316,6 +329,15 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
         'strategy.maxPosition': 1000,
         'strategy.depthUsageRatio': 0.8,
         'strategy.maxSharesPerTrade': 1000,
+        'strategy.maxMarketsToTrack': 1000,
+        'strategy.syncWithinDays': 365, // 1 year
+        'strategy.monitorLimit': 1000, // Max markets to monitor via WebSocket
+        'strategy.tagId': '', // All tags (use tag ID like '235' for Bitcoin, '126' for Trump)
+        'strategy.marketFilterMode': 'all',
+        'strategy.marketNewWithinMins': 10080, // 7 days
+        'strategy.marketEndingSoonMins': 10080, // 7 days
+        'priority.newMarketMins': 120, // 2 hours
+        'priority.endingSoonMins': 600, // 10 hours
         'risk.maxDailyLoss': 200,
         'risk.maxOrderRate': 10,
         'risk.maxConsecutiveLosses': 5,
@@ -328,12 +350,27 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     throw new Error('Unexpected response type');
   }, [sendRequest]);
 
+  const getCushions = useCallback(async (): Promise<{ cushions: CushionData[]; feeRate: number; cushionMin: number } | null> => {
+    const response = await sendRequest({ type: 'GET_CUSHIONS' });
+    if (response.type === 'CUSHIONS') {
+      return {
+        cushions: response.cushions,
+        feeRate: response.feeRate,
+        cushionMin: response.cushionMin,
+      };
+    } else if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+    return null;
+  }, [sendRequest]);
+
   return {
     isConnected: state.connectionStatus === 'connected',
     connect,
     disconnect,
     halt,
     resume,
+    restart,
     acknowledgeAlert,
     updateConfig,
     addMarket,
@@ -345,5 +382,6 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     refreshMetrics,
     requestOrderbook,
     getConfig,
+    getCushions,
   };
 }

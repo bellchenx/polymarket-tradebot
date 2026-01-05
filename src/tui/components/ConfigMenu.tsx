@@ -17,6 +17,15 @@ const DEFAULT_CONFIG: RuntimeConfig = {
   'strategy.maxPosition': 1000,
   'strategy.depthUsageRatio': 0.8,
   'strategy.maxSharesPerTrade': 1000,
+  'strategy.maxMarketsToTrack': 1000,
+  'strategy.syncWithinDays': 365, // 1 year
+  'strategy.monitorLimit': 1000, // Max markets to monitor via WebSocket
+  'strategy.tagId': '', // All tags
+  'strategy.marketFilterMode': 'all',
+  'strategy.marketNewWithinMins': 10080, // 7 days
+  'strategy.marketEndingSoonMins': 10080, // 7 days
+  'priority.newMarketMins': 120, // 2 hours
+  'priority.endingSoonMins': 600, // 10 hours
   'risk.maxDailyLoss': 200,
   'risk.maxOrderRate': 10,
   'risk.maxConsecutiveLosses': 5,
@@ -27,7 +36,7 @@ const DEFAULT_CONFIG: RuntimeConfig = {
 interface ConfigItem {
   key: keyof RuntimeConfig;
   label: string;
-  category: 'strategy' | 'risk' | 'tui';
+  category: 'strategy' | 'priority' | 'risk' | 'tui';
   hint: string;
   validate: (value: string) => string | null; // Returns error message or null if valid
 }
@@ -78,6 +87,114 @@ const CONFIG_ITEMS: ConfigItem[] = [
     hint: '(> 0)',
     validate: (v) => {
       const n = parseFloat(v);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.maxMarketsToTrack',
+    label: 'maxMarketsToTrack',
+    category: 'strategy',
+    hint: '(> 0, applies on restart)',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.syncWithinDays',
+    label: 'syncWithinDays',
+    category: 'strategy',
+    hint: '(days; 365=1yr, 30=1mo)',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      if (n > 3650) return 'Must be <= 3650 (10 years)';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.monitorLimit',
+    label: 'monitorLimit',
+    category: 'strategy',
+    hint: '(> 0, WS subscriptions)',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.tagId',
+    label: 'tagId',
+    category: 'strategy',
+    hint: '(tag ID: 235=Bitcoin, 126=Trump, 24=USA Election, empty=all)',
+    validate: (v) => {
+      if (v === '') return null; // Empty is valid (all tags)
+      const n = parseInt(v, 10);
+      if (isNaN(n) || n <= 0) return 'Must be empty or a positive integer tag ID';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.marketFilterMode',
+    label: 'marketFilterMode',
+    category: 'strategy',
+    hint: '(all, new, ending, both)',
+    validate: (v) => {
+      if (!['all', 'new', 'ending', 'both'].includes(v)) return 'Must be: all, new, ending, or both';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.marketNewWithinMins',
+    label: 'marketNewWithinMins',
+    category: 'strategy',
+    hint: '(mins; 10080=7d, 1440=1d)',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  {
+    key: 'strategy.marketEndingSoonMins',
+    label: 'marketEndingSoonMins',
+    category: 'strategy',
+    hint: '(mins; 10080=7d, 1440=1d)',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  // Priority thresholds (for market rotation)
+  {
+    key: 'priority.newMarketMins',
+    label: 'newMarketMins',
+    category: 'priority',
+    hint: '(mins; markets added within this are "new")',
+    validate: (v) => {
+      const n = parseInt(v, 10);
+      if (isNaN(n)) return 'Must be a number';
+      if (n <= 0) return 'Must be > 0';
+      return null;
+    },
+  },
+  {
+    key: 'priority.endingSoonMins',
+    label: 'endingSoonMins',
+    category: 'priority',
+    hint: '(mins; markets ending within this are "ending soon")',
+    validate: (v) => {
+      const n = parseInt(v, 10);
       if (isNaN(n)) return 'Must be a number';
       if (n <= 0) return 'Must be > 0';
       return null;

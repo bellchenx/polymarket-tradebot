@@ -29,6 +29,9 @@ export interface UIState {
   // Last market tick (for live feed display)
   lastTick: MarketTick | null;
 
+  // Last info message (for terminal display)
+  lastInfo: string | null;
+
   // Modal state
   modalOpen: ModalType;
 }
@@ -41,6 +44,7 @@ const initialUIState: UIState = {
   orderbook: null,
   metrics: null,
   lastTick: null,
+  lastInfo: null,
   modalOpen: null,
 };
 
@@ -182,6 +186,9 @@ function handleNotification(state: UIState, notification: IPCNotification): UISt
 
     case 'MARKET_TICK':
       return { ...state, lastTick: notification.tick };
+
+    case 'INFO':
+      return { ...state, lastInfo: notification.message };
 
     case 'CIRCUIT_BREAKER':
       if (!state.appState) return state;

@@ -12,7 +12,7 @@ import type { ReactNode } from 'react';
 export interface OutputEntry {
   id: string;
   timestamp: number;
-  type: 'command' | 'output' | 'error' | 'system' | 'notification' | 'heartbeat';
+  type: 'command' | 'output' | 'error' | 'system' | 'notification' | 'alert' | 'heartbeat';
   content: ReactNode;
 }
 
@@ -41,6 +41,8 @@ function getPrefixColor(type: OutputEntry['type']): string {
       return colors.textMuted;
     case 'notification':
       return colors.textMuted;
+    case 'alert':
+      return colors.warning;
     default:
       return colors.text;
   }
@@ -59,6 +61,8 @@ function getPrefix(type: OutputEntry['type']): string {
       return '[SYSTEM]';
     case 'notification':
       return '[INFO]';
+    case 'alert':
+      return '[ALERT]';
     default:
       return '';
   }
@@ -101,11 +105,18 @@ function TerminalEntry({ entry }: { entry: OutputEntry }) {
     );
   }
 
-  // System and notification entries with inline content
+  // System, notification, and alert entries with inline content
+  const prefix = getPrefix(entry.type);
   return (
     <Box>
-      <Text color={colors.textDim}>{formatTime(entry.timestamp)} </Text>
-      <Text color={getPrefixColor(entry.type)}>{getPrefix(entry.type)} </Text>
+      <Text color={colors.textDim}>{formatTime(entry.timestamp)}</Text>
+      <Text> </Text>
+      {prefix && (
+        <>
+          <Text color={getPrefixColor(entry.type)}>{prefix}</Text>
+          <Text> </Text>
+        </>
+      )}
       {typeof entry.content === 'string' ? (
         <Text color={colors.text}>{entry.content}</Text>
       ) : (

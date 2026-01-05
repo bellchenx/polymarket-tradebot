@@ -11,7 +11,7 @@ import { colors, pnlColor } from '../utils/colors.js';
 
 export function StatusLine() {
   const { state } = useAppContext();
-  const { connectionStatus, appState } = state;
+  const { connectionStatus, appState, metrics } = state;
   const [time, setTime] = useState(new Date());
 
   // Update time every second
@@ -53,6 +53,13 @@ export function StatusLine() {
     : 0;
   const pnlSign = pnl >= 0 ? '+' : '';
 
+  // Error metrics from WebSocket
+  const wsInvalid = metrics?.counters?.['ws.messages_invalid'] ?? 0;
+  const wsReceived = metrics?.counters?.['ws.messages_received'] ?? 0;
+  const hasErrors = wsInvalid > 0;
+  const errorRate = wsReceived > 0 ? (wsInvalid / wsReceived) * 100 : 0;
+  const errorColor = errorRate > 1 ? colors.error : errorRate > 0 ? colors.warning : colors.success;
+
   return (
     <Box paddingX={1}>
       <Text color={modeColor} bold>{mode}</Text>
@@ -68,6 +75,12 @@ export function StatusLine() {
       <Text color={colors.text}>{marketCount} mkt</Text>
       <Text color={colors.textDim}> │ </Text>
       <Text color={pnlColor(pnl)}>P&L: {pnlSign}${pnl.toFixed(2)}</Text>
+      {hasErrors && (
+        <>
+          <Text color={colors.textDim}> │ </Text>
+          <Text color={errorColor}>⚠ {wsInvalid} err</Text>
+        </>
+      )}
     </Box>
   );
 }
