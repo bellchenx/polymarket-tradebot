@@ -8,10 +8,12 @@ import { Text, Box } from 'ink';
 import { colors } from '../utils/colors.js';
 import { helpCommand } from './help.js';
 import { statusCommand } from './status.js';
-import { haltCommand, resumeCommand } from './control.js';
+import { haltCommand, resumeCommand, restartCommand } from './control.js';
 import { configCommand } from './config.js';
 import { alertsCommand } from './alerts.js';
 import { marketCommand } from './market.js';
+import { debugCommand } from './debug.js';
+import { tagsCommand } from './tags.js';
 
 import type { ReactNode, Dispatch } from 'react';
 import type { UseDaemonResult } from '../state/useDaemon.js';
@@ -51,6 +53,7 @@ const commands: Record<string, CommandHandler> = {
   h: haltCommand,
   resume: resumeCommand,
   r: resumeCommand,
+  restart: restartCommand,
 
   // Config
   config: configCommand,
@@ -63,6 +66,14 @@ const commands: Record<string, CommandHandler> = {
   // Market info
   market: marketCommand,
   m: marketCommand,
+
+  // Debug/diagnostics
+  debug: debugCommand,
+  d: debugCommand,
+
+  // Tags
+  tags: tagsCommand,
+  t: tagsCommand,
 
   // Clear (handled in App.tsx)
   clear: async () => ({

@@ -68,3 +68,34 @@ export const resumeCommand: CommandHandler = async (_args, context) => {
     };
   }
 };
+
+export const restartCommand: CommandHandler = async (_args, context) => {
+  const { daemon } = context;
+
+  if (!daemon.isConnected) {
+    return {
+      output: <Text color={colors.error}>Not connected to daemon.</Text>,
+      error: true,
+    };
+  }
+
+  try {
+    await daemon.restart();
+    return {
+      output: (
+        <Text color={colors.warning}>
+          Restarting bot... New config will take effect.
+        </Text>
+      ),
+    };
+  } catch (error) {
+    return {
+      output: (
+        <Text color={colors.error}>
+          Failed to restart: {error instanceof Error ? error.message : 'Unknown error'}
+        </Text>
+      ),
+      error: true,
+    };
+  }
+};

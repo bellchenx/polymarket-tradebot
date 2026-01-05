@@ -12,6 +12,43 @@ import type { CommandHandler } from './index.js';
 export const alertsCommand: CommandHandler = async (args, context) => {
   const { daemon, state } = context;
 
+  // Handle /alerts ack all
+  if (args[0] === 'ack' && args[1] === 'all') {
+    if (!daemon.isConnected) {
+      return {
+        output: <Text color={colors.error}>Not connected to daemon.</Text>,
+        error: true,
+      };
+    }
+
+    const alerts = state.appState?.alerts ?? [];
+    const unacknowledged = alerts.filter((a) => !a.acknowledged);
+
+    if (unacknowledged.length === 0) {
+      return {
+        output: <Text color={colors.textMuted}>No alerts to acknowledge.</Text>,
+      };
+    }
+
+    try {
+      for (const alert of unacknowledged) {
+        await daemon.acknowledgeAlert(alert.id);
+      }
+      return {
+        output: <Text color={colors.success}>Acknowledged {unacknowledged.length} alert(s).</Text>,
+      };
+    } catch (error) {
+      return {
+        output: (
+          <Text color={colors.error}>
+            Failed to acknowledge alerts: {error instanceof Error ? error.message : 'Unknown error'}
+          </Text>
+        ),
+        error: true,
+      };
+    }
+  }
+
   // Handle /alerts ack <id>
   if (args[0] === 'ack' && args[1]) {
     const alertId = parseInt(args[1], 10);
@@ -94,7 +131,7 @@ export const alertsCommand: CommandHandler = async (args, context) => {
         )}
         <Text> </Text>
         <Text color={colors.textMuted}>
-          Use '/alerts ack &lt;id&gt;' to acknowledge an alert.
+          Use '/alerts ack &lt;id&gt;' or '/alerts ack all' to acknowledge.
         </Text>
       </Box>
     ),

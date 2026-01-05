@@ -9,6 +9,13 @@ import { Text, Box } from 'ink';
 import { colors } from '../utils/colors.js';
 import { GammaClient } from '../../clients/gamma.js';
 import { ClobRestClient } from '../../clients/clob-rest.js';
+import {
+  getActiveTrackedMarkets,
+  getRuntimeConfig,
+  getTrackedMarketsCount,
+  type TrackedMarketRow,
+} from '../../db/queries.js';
+import { syncMarketsFromGamma } from '../../core/market-sync.js';
 
 import type { CommandHandler } from './index.js';
 import type { GammaMarket, OrderBook } from '../../clients/types.js';
@@ -455,6 +462,330 @@ async function showMarketOverview(includeAll: boolean = false): Promise<{ output
   }
 }
 
+function showNewMarkets(withinMins: number = 120, limit: number = 10): { output: React.ReactNode; error?: boolean } {
+  // Use tracked markets from database (more reliable than Gamma API)
+  const allMarkets = getActiveTrackedMarkets();
+  const now = Math.floor(Date.now() / 1000);
+  const thresholdSecs = withinMins * 60;
+
+  // Filter for markets added within the threshold
+  const newMarkets = allMarkets
+    .filter(m => (now - m.added_at) <= thresholdSecs)
+    .sort((a, b) => b.added_at - a.added_at) // Most recent first
+    .slice(0, limit);
+
+  if (newMarkets.length === 0) {
+    return {
+      output: (
+        <Box flexDirection="column">
+          <Header>NEW TRACKED MARKETS (last {withinMins}m)</Header>
+          <Text color={colors.textMuted}>No markets added in the last {withinMins} minutes.</Text>
+          <Text color={colors.textDim}>New markets are discovered via WebSocket when Polymarket creates them.</Text>
+        </Box>
+      ),
+    };
+  }
+
+  return {
+    output: (
+      <Box flexDirection="column">
+        <Header>NEW TRACKED MARKETS (last {withinMins}m) - {newMarkets.length} found</Header>
+        <Box>
+          <Text color={colors.textMuted}>{'  Added'.padEnd(10)}</Text>
+          <Text color={colors.textMuted}>{'Ends'.padEnd(8)}</Text>
+          <Text color={colors.textMuted}>{'Market'}</Text>
+        </Box>
+        <Divider />
+        {newMarkets.map((market) => {
+          const slug = (market.slug || market.market_id).slice(0, 50);
+          const addedAgo = Math.floor((now - market.added_at) / 60);
+          const addedStr = addedAgo < 60 ? `${addedAgo}m ago` : `${Math.floor(addedAgo / 60)}h ago`;
+          const endsStr = formatEndDate(market.end_date);
+          return (
+            <Box key={market.market_id}>
+              <Text color={colors.success}>  {addedStr.padEnd(8)}</Text>
+              <Text color={colors.textMuted}>{endsStr.padEnd(8)}</Text>
+              <Text>{slug}</Text>
+            </Box>
+          );
+        })}
+        <Divider />
+        <Text color={colors.textDim}>Use /market show &lt;slug&gt; for details</Text>
+      </Box>
+    ),
+  };
+}
+
+function showEndingMarkets(withinMins: number = 1440, limit: number = 10): { output: React.ReactNode; error?: boolean } {
+  // Use tracked markets from database (more reliable than Gamma API)
+  const allMarkets = getActiveTrackedMarkets();
+  const now = Math.floor(Date.now() / 1000);
+  const thresholdSecs = withinMins * 60;
+
+  // Filter for markets ending within the threshold
+  const endingMarkets = allMarkets
+    .filter(m => {
+      if (!m.end_date) return false;
+      const timeUntilEnd = m.end_date - now;
+      return timeUntilEnd > 0 && timeUntilEnd <= thresholdSecs;
+    })
+    .sort((a, b) => (a.end_date ?? Infinity) - (b.end_date ?? Infinity)) // Soonest first
+    .slice(0, limit);
+
+  const hours = Math.round(withinMins / 60);
+
+  if (endingMarkets.length === 0) {
+    // Show the soonest ending market for context
+    const soonest = allMarkets
+      .filter(m => m.end_date && m.end_date > now)
+      .sort((a, b) => (a.end_date ?? Infinity) - (b.end_date ?? Infinity))[0];
+
+    return {
+      output: (
+        <Box flexDirection="column">
+          <Header>ENDING SOON (next {hours}h)</Header>
+          <Text color={colors.textMuted}>No tracked markets ending in the next {hours} hours.</Text>
+          {soonest && (
+            <Text color={colors.textDim}>
+              Soonest: {formatEndDate(soonest.end_date)} - {(soonest.slug || soonest.market_id).slice(0, 40)}
+            </Text>
+          )}
+        </Box>
+      ),
+    };
+  }
+
+  return {
+    output: (
+      <Box flexDirection="column">
+        <Header>ENDING SOON (next {hours}h) - {endingMarkets.length} found</Header>
+        <Box>
+          <Text color={colors.textMuted}>{'  Ends'.padEnd(10)}</Text>
+          <Text color={colors.textMuted}>{'Pri'.padEnd(4)}</Text>
+          <Text color={colors.textMuted}>{'Market'}</Text>
+        </Box>
+        <Divider />
+        {endingMarkets.map((market) => {
+          const slug = (market.slug || market.market_id).slice(0, 50);
+          const endsStr = formatEndDate(market.end_date);
+          const priority = calculatePriorityScore(market);
+          return (
+            <Box key={market.market_id}>
+              <Text color={colors.warning}>  {endsStr.padEnd(8)}</Text>
+              <Text color={priority.score >= 2 ? colors.success : colors.textMuted}>{String(priority.score).padEnd(4)}</Text>
+              <Text>{slug}</Text>
+            </Box>
+          );
+        })}
+        <Divider />
+        <Text color={colors.textDim}>Use /market show &lt;slug&gt; for details</Text>
+      </Box>
+    ),
+  };
+}
+
+/**
+ * Calculate priority score for a tracked market (matches SQL logic)
+ * Priority order: 4=opportunity, 3=new+ending, 2=new, 1=ending, 0=normal
+ */
+function calculatePriorityScore(market: TrackedMarketRow): { score: number; reason: string } {
+  const now = Math.floor(Date.now() / 1000);
+  const addedAgo = now - market.added_at;
+  const endsIn = market.end_date ? market.end_date - now : null;
+  const lastOppAgo = market.last_opportunity_at ? now - market.last_opportunity_at : null;
+
+  // Get thresholds from config (convert minutes to seconds)
+  const newMarketMins = parseInt(getRuntimeConfig('priority.newMarketMins') ?? '120', 10);
+  const endingSoonMins = parseInt(getRuntimeConfig('priority.endingSoonMins') ?? '600', 10);
+  const newMarketSecs = newMarketMins * 60;
+  const endingSoonSecs = endingSoonMins * 60;
+
+  // Priority 1: Had opportunity in last 30 days (highest - score 4)
+  if (lastOppAgo !== null && lastOppAgo <= 2592000) {
+    const daysAgo = Math.floor(lastOppAgo / 86400);
+    return { score: 4, reason: `opp ${daysAgo}d ago` };
+  }
+
+  // Priority 2: New AND ending soon (score 3)
+  if (addedAgo <= newMarketSecs && endsIn !== null && endsIn > 0 && endsIn <= endingSoonSecs) {
+    return { score: 3, reason: 'new+ending' };
+  }
+
+  // Priority 3: New market (score 2) - prioritize new over ending
+  if (addedAgo <= newMarketSecs) {
+    const minsAgo = Math.floor(addedAgo / 60);
+    return { score: 2, reason: `new ${minsAgo}m` };
+  }
+
+  // Priority 4: Ending soon (score 1)
+  if (endsIn !== null && endsIn > 0 && endsIn <= endingSoonSecs) {
+    const minsLeft = Math.floor(endsIn / 60);
+    return { score: 1, reason: `ends ${minsLeft}m` };
+  }
+
+  // Priority 5: Everything else (lowest - score 0)
+  return { score: 0, reason: 'normal' };
+}
+
+/**
+ * Format end date relative to now
+ */
+function formatEndDate(endDate: number | null): string {
+  if (!endDate) return 'N/A';
+  const now = Math.floor(Date.now() / 1000);
+  const diff = endDate - now;
+
+  if (diff <= 0) return 'ended';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
+}
+
+/**
+ * Format start date relative to now (how long ago)
+ */
+function formatStartDate(startDate: number | null): string {
+  if (!startDate) return 'N/A';
+  const now = Math.floor(Date.now() / 1000);
+  const diff = now - startDate;
+
+  if (diff < 0) return 'future'; // Shouldn't happen
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
+}
+
+/**
+ * Show tracked markets sorted by priority, then by end date (soonest first)
+ */
+function showTrackedMarkets(limit: number = 10, showEnded: boolean = false): { output: React.ReactNode; error?: boolean } {
+  const allMarkets = getActiveTrackedMarkets();
+  const now = Math.floor(Date.now() / 1000);
+
+  // Filter out ended markets unless explicitly requested
+  const markets = showEnded
+    ? allMarkets
+    : allMarkets.filter(m => !m.end_date || m.end_date > now);
+
+  const endedCount = allMarkets.length - markets.length;
+
+  if (markets.length === 0) {
+    return {
+      output: (
+        <Box flexDirection="column">
+          <Header>TRACKED MARKETS</Header>
+          <Text color={colors.textMuted}>No active markets currently tracked.</Text>
+          {endedCount > 0 && (
+            <Text color={colors.textDim}>{endedCount} ended markets hidden. Use /market --all to show.</Text>
+          )}
+          <Text color={colors.textDim}>Markets are added automatically via WebSocket or at startup.</Text>
+        </Box>
+      ),
+    };
+  }
+
+  // Calculate priority and sort
+  const withPriority = markets.map(m => ({
+    ...m,
+    priority: calculatePriorityScore(m),
+  }));
+
+  // Sort by: 1) priority (highest first), 2) start_date (earlier first), 3) end_date (soonest first)
+  withPriority.sort((a, b) => {
+    // Primary sort: priority score (descending)
+    if (b.priority.score !== a.priority.score) {
+      return b.priority.score - a.priority.score;
+    }
+    // Secondary sort: start_date (ascending - earlier first)
+    const aStart = a.start_date ?? Infinity;
+    const bStart = b.start_date ?? Infinity;
+    if (aStart !== bStart) {
+      return aStart - bStart;
+    }
+    // Tertiary sort: end_date (ascending - soonest first)
+    const aEnd = a.end_date ?? Infinity;
+    const bEnd = b.end_date ?? Infinity;
+    return aEnd - bEnd;
+  });
+
+  const display = withPriority.slice(0, limit);
+
+  // Count markets with liquidity
+  const withLiquidity = markets.filter(m => m.has_liquidity === 1).length;
+
+  // Priority score colors (4=opp, 3=new+ending, 2=new, 1=ending, 0=normal)
+  const getPriorityColor = (score: number): string => {
+    switch (score) {
+      case 4: return colors.success;  // Opportunity detected
+      case 3: return colors.success;  // New + ending
+      case 2: return colors.primary;  // New
+      case 1: return colors.warning;  // Ending soon
+      default: return colors.textMuted; // Normal
+    }
+  };
+
+  const headerText = endedCount > 0
+    ? `TRACKED MARKETS (${markets.length} active, ${endedCount} ended hidden)`
+    : `TRACKED MARKETS (${markets.length} total)`;
+
+  return {
+    output: (
+      <Box flexDirection="column">
+        <Header>{headerText}</Header>
+        <Text color={colors.textDim}>Sorted by: Priority ↓, Start ↑, End ↑</Text>
+        <Box>
+          <Text color={colors.textMuted}>{'Pri'.padEnd(4)}</Text>
+          <Text color={colors.textMuted}>{'Reason'.padEnd(12)}</Text>
+          <Text color={colors.textMuted}>{'Start'.padEnd(7)}</Text>
+          <Text color={colors.textMuted}>{'Ends'.padEnd(7)}</Text>
+          <Text color={colors.textMuted}>{'Liq'.padEnd(4)}</Text>
+          <Text color={colors.textMuted}>{'Market'}</Text>
+        </Box>
+        <Divider />
+        {display.map((market) => {
+          const slug = market.slug
+            ? (market.slug.length > 35 ? market.slug.slice(0, 32) + '...' : market.slug)
+            : market.market_id.slice(0, 20) + '...';
+
+          const liqIndicator = market.has_liquidity === 1 ? '✓' : '·';
+          const liqColor = market.has_liquidity === 1 ? colors.success : colors.textDim;
+
+          return (
+            <Box key={market.market_id}>
+              <Text color={getPriorityColor(market.priority.score)} bold>
+                {String(market.priority.score).padEnd(4)}
+              </Text>
+              <Text color={getPriorityColor(market.priority.score)}>
+                {market.priority.reason.padEnd(12)}
+              </Text>
+              <Text color={colors.textDim}>
+                {formatStartDate(market.start_date).padEnd(7)}
+              </Text>
+              <Text color={market.end_date && (market.end_date - Date.now() / 1000) < 3600 ? colors.warning : colors.textMuted}>
+                {formatEndDate(market.end_date).padEnd(7)}
+              </Text>
+              <Text color={liqColor}>{liqIndicator.padEnd(4)}</Text>
+              <Text>{slug}</Text>
+            </Box>
+          );
+        })}
+        <Divider />
+        <Box flexDirection="column">
+          <Text color={colors.textMuted}>
+            Priority: 4=opp  3=new+end  2=new  1=ending  0=normal │ Liq: {withLiquidity}/{markets.length}
+          </Text>
+          <Text color={colors.textDim}>
+            (new={'<'}{getRuntimeConfig('priority.newMarketMins') ?? '120'}m, ending={'<'}{getRuntimeConfig('priority.endingSoonMins') ?? '600'}m)
+          </Text>
+          {endedCount > 0 && !showEnded && (
+            <Text color={colors.textDim}>Use /market --all to include {endedCount} ended markets</Text>
+          )}
+        </Box>
+      </Box>
+    ),
+  };
+}
+
 async function showTopMarkets(limit: number = 5, sortBy: 'volume' | 'liquidity' = 'volume', includeAll: boolean = false): Promise<{ output: React.ReactNode; error?: boolean }> {
   const gammaClient = new GammaClient();
   const markets = await gammaClient.getMarkets({
@@ -499,6 +830,97 @@ async function showTopMarkets(limit: number = 5, sortBy: 'volume' | 'liquidity' 
   };
 }
 
+/**
+ * Sync markets from Gamma API - fast metadata sync (no order book checking)
+ * This uses the optimized syncMarketsFromGamma function
+ */
+async function syncMarketsCommand(withinDays?: number): Promise<{ output: React.ReactNode }> {
+  const syncWithinDays = withinDays ?? parseInt(getRuntimeConfig('strategy.syncWithinDays') ?? '365', 10);
+  const beforeCount = getTrackedMarketsCount();
+
+  // Collect progress messages
+  const progressLog: string[] = [];
+  progressLog.push(`Starting sync (markets ending within ${syncWithinDays} days)...`);
+
+  const syncResult = await syncMarketsFromGamma({
+    withinDays: syncWithinDays,
+    onProgress: (message, current, _total) => {
+      // Only log significant progress updates
+      if (message.includes('Fetched') && current > 0 && current % 500 === 0) {
+        progressLog.push(`  → ${message}`);
+      } else if (message.includes('Cleaned up') || message.includes('Saving')) {
+        progressLog.push(`  → ${message}`);
+      }
+    },
+  });
+
+  const afterCount = getTrackedMarketsCount();
+  const delta = afterCount - beforeCount;
+  const deltaStr = delta > 0 ? `+${delta}` : delta < 0 ? String(delta) : '±0';
+
+  const output = (
+    <Box flexDirection="column">
+      <Header>MARKET SYNC</Header>
+      <Divider />
+
+      {/* Progress log */}
+      {progressLog.map((line, i) => (
+        <Text key={i} color={colors.textDim}>{line}</Text>
+      ))}
+
+      <Text color={colors.textDim}>  → Fetched {syncResult.totalFetched} markets total</Text>
+      <Text color={colors.textDim}>  → Filtered to {syncResult.totalFetched - syncResult.skippedNonBinary} binary markets</Text>
+      <Text color={colors.textDim}>  → Saved to database in {(syncResult.elapsedMs / 1000).toFixed(1)}s</Text>
+
+      <Divider />
+      <Header>RESULTS</Header>
+
+      <Box gap={2} marginTop={0}>
+        <Box>
+          <Text color={colors.textMuted}>New markets:     </Text>
+          <Text color={syncResult.newMarkets > 0 ? colors.success : colors.textMuted} bold>
+            {String(syncResult.newMarkets).padStart(5)}
+          </Text>
+        </Box>
+      </Box>
+      <Box gap={2}>
+        <Box>
+          <Text color={colors.textMuted}>Updated:         </Text>
+          <Text color={colors.text}>{String(syncResult.updatedMarkets).padStart(5)}</Text>
+        </Box>
+      </Box>
+      <Box gap={2}>
+        <Box>
+          <Text color={colors.textMuted}>Expired removed: </Text>
+          <Text color={syncResult.expiredMarkets > 0 ? colors.warning : colors.textMuted}>
+            {String(syncResult.expiredMarkets).padStart(5)}
+          </Text>
+        </Box>
+      </Box>
+      <Box gap={2}>
+        <Box>
+          <Text color={colors.textMuted}>Non-binary skip: </Text>
+          <Text color={colors.textDim}>{String(syncResult.skippedNonBinary).padStart(5)}</Text>
+        </Box>
+      </Box>
+
+      <Divider />
+      <Box>
+        <Text color={colors.textMuted}>Tracked markets: </Text>
+        <Text>{beforeCount}</Text>
+        <Text color={colors.textMuted}> → </Text>
+        <Text bold>{afterCount}</Text>
+        <Text color={delta > 0 ? colors.success : delta < 0 ? colors.warning : colors.textMuted}> ({deltaStr})</Text>
+      </Box>
+      <Text color={colors.textDim}>
+        Sync window: {syncWithinDays} days │ WebSocket adds new markets automatically
+      </Text>
+    </Box>
+  );
+
+  return { output };
+}
+
 // Main command handler
 export const marketCommand: CommandHandler = async (args, _context) => {
   // Parse --all / -a flag
@@ -506,8 +928,8 @@ export const marketCommand: CommandHandler = async (args, _context) => {
   const subCommand = cleanArgs[0]?.toLowerCase();
 
   if (!subCommand) {
-    // Show market overview
-    return await showMarketOverview(includeAll);
+    // Show tracked markets by priority (default)
+    return showTrackedMarkets(10, includeAll);
   }
 
   try {
@@ -549,12 +971,55 @@ export const marketCommand: CommandHandler = async (args, _context) => {
         const sortBy = cleanArgs[2] === 'liquidity' ? 'liquidity' : 'volume';
         return await showTopMarkets(topLimit, sortBy, includeAll);
 
+      case 'new':
+      case 'n':
+        // /market new [minutes] - default from config (priority.newMarketMins)
+        const defaultNewMins = parseInt(getRuntimeConfig('priority.newMarketMins') ?? '120', 10);
+        const newMins = parseInt(cleanArgs[1]) || defaultNewMins;
+        return showNewMarkets(newMins, 10);
+
+      case 'ending':
+      case 'e':
+        // /market ending [hours] - default from config (priority.endingSoonMins / 60)
+        const defaultEndingHours = Math.ceil(parseInt(getRuntimeConfig('priority.endingSoonMins') ?? '600', 10) / 60);
+        const endingHours = parseInt(cleanArgs[1]) || defaultEndingHours;
+        return showEndingMarkets(endingHours * 60, 10);
+
+      case 'overview':
+      case 'o':
+        // Show Gamma API market overview (old default)
+        return await showMarketOverview(includeAll);
+
+      case 'tracked':
+        // Explicit tracked markets view with optional limit
+        const trackedLimit = parseInt(cleanArgs[1]) || 10;
+        return showTrackedMarkets(trackedLimit, includeAll);
+
+      case 'sync':
+        // /market sync [days] - sync markets ending within N days (default from config)
+        const syncDays = cleanArgs[1] && /^\d+$/.test(cleanArgs[1])
+          ? parseInt(cleanArgs[1])
+          : undefined;
+        return await syncMarketsCommand(syncDays);
+
+      case 'scan':
+        // /market scan is now an alias for sync (both just sync metadata)
+        const scanDays = cleanArgs[1] && /^\d+$/.test(cleanArgs[1])
+          ? parseInt(cleanArgs[1])
+          : undefined;
+        return await syncMarketsCommand(scanDays);
+
       default:
+        // Check if it's a number (shorthand for /market tracked N)
+        if (/^\d+$/.test(subCommand)) {
+          return showTrackedMarkets(parseInt(subCommand), includeAll);
+        }
+
         return {
           output: (
             <Box flexDirection="column">
               <Text>Unknown subcommand: {subCommand}</Text>
-              <Text color={colors.textMuted}>Available: show, search, book, top</Text>
+              <Text color={colors.textMuted}>Available: show, search, book, top, new, ending, overview, tracked, sync, scan</Text>
               <Text color={colors.textMuted}>Use --all or -a to include closed markets</Text>
             </Box>
           ),
