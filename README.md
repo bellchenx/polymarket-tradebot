@@ -128,11 +128,16 @@ The TUI provides a Claude Code-style terminal interface with:
 |---------|-------------|
 | `/help` | Show available commands |
 | `/status` | Show bot status and positions |
+| `/status cushion` | Show live cushion values for signal analysis |
 | `/config` | Open full-screen configuration menu |
 | `/config <key> <value>` | Set a config value directly |
 | `/halt` | Emergency stop trading |
 | `/resume` | Resume trading after halt |
 | `/market` | Show tracked markets |
+| `/debug` | Show WebSocket health and performance metrics |
+| `/debug ws` | Show WebSocket health + invalid message samples |
+| `/alerts` | View unacknowledged alerts |
+| `/alerts ack all` | Acknowledge all alerts |
 | `/clear` | Clear terminal output |
 | `/quit` or `/q` | Exit TUI |
 
