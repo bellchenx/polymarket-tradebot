@@ -177,13 +177,15 @@ export interface WSDynamicSubscribeMessage {
 }
 
 // Zod schemas for WebSocket message validation
+// Based on: https://github.com/nevuamarkets/poly-websockets/blob/main/src/types/PolymarketWebSocket.ts
 const OrderBookLevelSchema = z.object({
   price: z.string(),
   size: z.string(),
 });
 
+// Book snapshot message - sent on subscription and after trades
 export const WSBookMessageSchema = z.object({
-  type: z.literal('book'),
+  event_type: z.literal('book'),
   asset_id: z.string(),
   market: z.string(),
   timestamp: z.string(),
@@ -192,30 +194,35 @@ export const WSBookMessageSchema = z.object({
   asks: z.array(OrderBookLevelSchema),
 });
 
+// Price change (delta) message - sent when orders are placed/cancelled
 export const WSPriceChangeMessageSchema = z.object({
-  type: z.literal('price_change'),
-  asset_id: z.string(),
+  event_type: z.literal('price_change'),
   market: z.string(),
-  changes: z.array(z.object({
+  timestamp: z.string(),
+  price_changes: z.array(z.object({
     asset_id: z.string(),
     price: z.string(),
     side: z.enum(['BUY', 'SELL']),
     size: z.string(),
-    best_bid: z.string().optional(),
-    best_ask: z.string().optional(),
+    hash: z.string(),
+    best_bid: z.string(),
+    best_ask: z.string(),
   })),
 });
 
 export const WSLastTradePriceMessageSchema = z.object({
-  type: z.literal('last_trade_price'),
+  event_type: z.literal('last_trade_price'),
   asset_id: z.string(),
   market: z.string(),
   price: z.string(),
+  side: z.enum(['BUY', 'SELL']),
+  size: z.string(),
+  fee_rate_bps: z.string(),
   timestamp: z.string(),
 });
 
 export const WSTickSizeChangeMessageSchema = z.object({
-  type: z.literal('tick_size_change'),
+  event_type: z.literal('tick_size_change'),
   asset_id: z.string(),
   market: z.string(),
   old_tick_size: z.string(),
@@ -224,7 +231,7 @@ export const WSTickSizeChangeMessageSchema = z.object({
 });
 
 export const WSBestBidAskMessageSchema = z.object({
-  type: z.literal('best_bid_ask'),
+  event_type: z.literal('best_bid_ask'),
   asset_id: z.string(),
   market: z.string(),
   best_bid: z.string(),
@@ -232,26 +239,49 @@ export const WSBestBidAskMessageSchema = z.object({
   timestamp: z.string(),
 });
 
-export const WSNewMarketMessageSchema = z.object({
-  type: z.literal('new_market'),
-  market: z.string(),
-  condition_id: z.string(),
-  tokens: z.array(z.object({
-    token_id: z.string(),
-    outcome: z.string(),
-  })),
-  timestamp: z.string(),
+// Event message object within new_market event
+const WSEventMessageSchema = z.object({
+  id: z.string(),
+  ticker: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  description: z.string(),
 });
 
+// new_market event - actual Polymarket format
+// Note: 'market' field contains the condition_id, 'assets_ids' contains token IDs
+export const WSNewMarketMessageSchema = z.object({
+  event_type: z.literal('new_market'),
+  id: z.string(), // Market ID (numeric string)
+  question: z.string(), // Market question
+  market: z.string(), // Condition ID (hex string)
+  slug: z.string(), // Market slug for URL
+  description: z.string(), // Market description
+  assets_ids: z.array(z.string()), // Token IDs [YES, NO]
+  outcomes: z.array(z.string()), // Outcome names ["Yes", "No"]
+  event_message: WSEventMessageSchema.optional(), // Parent event info
+  timestamp: z.string(), // Unix timestamp in milliseconds
+});
+
+// market_resolved event - actual Polymarket format
+// Note: 'market' field contains the condition_id
 export const WSMarketResolvedMessageSchema = z.object({
-  type: z.literal('market_resolved'),
-  market: z.string(),
-  outcome: z.string(),
-  timestamp: z.string(),
+  event_type: z.literal('market_resolved'),
+  id: z.string(), // Market ID (numeric string)
+  question: z.string(), // Market question
+  market: z.string(), // Condition ID (hex string)
+  slug: z.string(), // Market slug for URL
+  description: z.string(), // Market description
+  assets_ids: z.array(z.string()), // Token IDs
+  outcomes: z.array(z.string()), // Outcome names
+  winning_asset_id: z.string(), // Token ID of winning outcome
+  winning_outcome: z.string(), // Name of winning outcome (e.g., "Yes" or "No")
+  event_message: WSEventMessageSchema.optional(), // Parent event info
+  timestamp: z.string(), // Unix timestamp in milliseconds
 });
 
 export const WSOrderMessageSchema = z.object({
-  type: z.enum(['order_placed', 'order_filled', 'order_cancelled']),
+  event_type: z.enum(['order_placed', 'order_filled', 'order_cancelled']),
   order_id: z.string(),
   market: z.string(),
   side: z.enum(['BUY', 'SELL']),
@@ -262,16 +292,16 @@ export const WSOrderMessageSchema = z.object({
 });
 
 export const WSConnectedMessageSchema = z.object({
-  type: z.literal('connected'),
+  event_type: z.literal('connected'),
 });
 
 export const WSErrorMessageSchema = z.object({
-  type: z.literal('error'),
+  event_type: z.literal('error'),
   message: z.string(),
 });
 
 // Union schema for all message types
-export const WSMessageSchema = z.discriminatedUnion('type', [
+export const WSMessageSchema = z.discriminatedUnion('event_type', [
   WSBookMessageSchema,
   WSPriceChangeMessageSchema,
   WSLastTradePriceMessageSchema,
@@ -308,6 +338,41 @@ export function parseWSMessage(data: unknown): WSMessage | null {
 }
 
 /**
+ * Result type for parseWSMessageWithError
+ */
+export type ParseResult =
+  | { success: true; data: WSMessage }
+  | { success: false; error: string; eventType?: string };
+
+/**
+ * Validate and parse a WebSocket message with detailed error info
+ * Returns the parsed message or a detailed error description
+ */
+export function parseWSMessageWithError(data: unknown): ParseResult {
+  const result = WSMessageSchema.safeParse(data);
+  if (result.success) {
+    return { success: true, data: result.data };
+  }
+
+  // Extract event_type if present for better error context
+  const eventType = typeof data === 'object' && data !== null && 'event_type' in data
+    ? String((data as Record<string, unknown>).event_type)
+    : undefined;
+
+  // Format Zod errors into readable string
+  const errorMessages = result.error.issues.map(issue => {
+    const path = issue.path.join('.');
+    return path ? `${path}: ${issue.message}` : issue.message;
+  });
+
+  return {
+    success: false,
+    error: errorMessages.join('; '),
+    eventType,
+  };
+}
+
+/**
  * Validate a WebSocket message and throw on failure
  * @param data - The raw message data to validate
  * @returns The validated and typed WebSocket message
@@ -332,7 +397,9 @@ export interface GammaMarketRaw {
   clobTokenIds: string; // JSON string like '["token1", "token2"]'
   volume: string;
   liquidity: string;
-  endDate: string;
+  startDate?: string;  // ISO timestamp when market started accepting orders
+  endDate: string;     // ISO timestamp for market resolution
+  createdAt?: string;  // ISO timestamp when market was created
   active: boolean;
   closed: boolean;
   tags?: string[];
@@ -349,7 +416,9 @@ export interface GammaMarket {
   outcomePrices: string[];
   volume: string;
   liquidity: string;
-  endDate: string;
+  startDate?: string;  // ISO timestamp when market started accepting orders
+  endDate: string;     // ISO timestamp for market resolution
+  createdAt?: string;  // ISO timestamp when market was created
   active: boolean;
   closed: boolean;
   tokens: Array<{
@@ -390,6 +459,19 @@ export interface GammaEvent {
 export interface GammaEventsResponse {
   data: GammaEvent[];
   nextCursor?: string;
+}
+
+// =============================================================================
+// Tags API Types
+// =============================================================================
+
+export interface GammaTag {
+  id: number;
+  label: string;
+  slug: string;
+  forceShow?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 // =============================================================================

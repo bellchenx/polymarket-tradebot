@@ -3,7 +3,7 @@ import { createChildLogger } from '../logger.js';
 import { sanitizeErrorMessage } from '../errors.js';
 import { createSingleton } from '../utils.js';
 import { GAMMA_CACHE_TTL_MS, DEFAULT_PAGINATION_LIMIT } from '../constants.js';
-import type { GammaMarket, GammaMarketRaw, GammaEvent } from './types.js';
+import type { GammaMarket, GammaMarketRaw, GammaEvent, GammaTag } from './types.js';
 
 interface GammaClientOptions {
   baseUrl?: string;
@@ -16,10 +16,13 @@ const DEFAULT_OPTIONS: Required<GammaClientOptions> = {
 };
 
 /**
- * Safely parse a JSON string, returning fallback if parsing fails.
+ * Safely parse a JSON string, returning fallback if parsing fails or value is null/undefined.
  */
-function safeJsonParse<T>(value: string | T, fallback: T): T {
-  if (typeof value !== 'string') return value;
+function safeJsonParse<T>(value: string | T | null | undefined, fallback: T): T {
+  // Return fallback for null/undefined
+  if (value === null || value === undefined) return fallback;
+  // If not a string, return as-is (already parsed)
+  if (typeof value !== 'string') return value as T;
   try {
     return JSON.parse(value) as T;
   } catch {
@@ -54,7 +57,9 @@ function transformMarket(raw: GammaMarketRaw): GammaMarket {
     outcomePrices,
     volume: raw.volume,
     liquidity: raw.liquidity,
+    startDate: raw.startDate,
     endDate: raw.endDate,
+    createdAt: raw.createdAt,
     active: raw.active,
     closed: raw.closed,
     tokens,
@@ -112,15 +117,22 @@ export class GammaClient {
    */
   async getMarkets(options: {
     tags?: string[];
+    tagId?: string;        // Filter by tag ID (e.g., '235' for Bitcoin, '126' for Trump)
     active?: boolean;
     closed?: boolean;
     limit?: number;
+    offset?: number;       // Offset for pagination (0-based)
     cursor?: string;
+    order?: string;        // Sort field (e.g., 'endDate', 'volume', 'liquidity')
+    ascending?: boolean;   // Sort direction (true = ascending, false = descending)
   } = {}): Promise<GammaMarket[]> {
     const params: Record<string, string> = {};
 
     if (options.tags && options.tags.length > 0) {
       params.tag = options.tags.join(',');
+    }
+    if (options.tagId) {
+      params.tag_id = options.tagId;
     }
     if (options.active !== undefined) {
       params.active = options.active.toString();
@@ -132,14 +144,40 @@ export class GammaClient {
     if (options.limit) {
       params.limit = options.limit.toString();
     }
+    if (options.offset !== undefined) {
+      params.offset = options.offset.toString();
+    }
     if (options.cursor) {
       params.cursor = options.cursor;
+    }
+    if (options.order) {
+      params.order = options.order;
+    }
+    if (options.ascending !== undefined) {
+      params.ascending = options.ascending.toString();
     }
 
     // API returns array directly, not wrapped in { data: [...] }
     // Transform raw response to add tokens array
     const rawMarkets = await this.fetch<GammaMarketRaw[]>('/markets', params);
     return rawMarkets.map(transformMarket);
+  }
+
+  /**
+   * Get markets sorted by end date (soonest first)
+   * Useful for finding markets that are ending soon
+   */
+  async getMarketsEndingSoon(options: {
+    limit?: number;
+    active?: boolean;
+  } = {}): Promise<GammaMarket[]> {
+    return this.getMarkets({
+      active: options.active ?? true,
+      closed: false,
+      limit: options.limit ?? 500,
+      order: 'endDate',
+      ascending: true,
+    });
   }
 
   /**
@@ -207,12 +245,14 @@ export class GammaClient {
   /**
    * Get markets with caching
    * @param options.closed - Filter by closed status. Defaults to false (only open markets).
+   * @param options.limit - Maximum markets to fetch. Defaults to 500 to avoid fetching all 20k+ markets.
    */
   async getCachedMarkets(options: {
     tags?: string[];
     active?: boolean;
     closed?: boolean;
     forceRefresh?: boolean;
+    limit?: number;
   } = {}): Promise<GammaMarket[]> {
     const now = Date.now();
 
@@ -226,10 +266,13 @@ export class GammaClient {
     }
 
     this.logger.info('Refreshing markets cache');
-    // Cache fetches open markets by default (closed=false)
-    const markets = await this.getAllMarkets({
+    // Use limit to avoid fetching all 20k+ markets - default to 500 which is reasonable
+    // The bot only tracks maxMarketsToTrack markets anyway
+    const limit = options.limit ?? 500;
+    const markets = await this.getMarkets({
       active: options.active ?? true,
       closed: options.closed ?? false,
+      limit,
     });
 
     this.cache = {
@@ -246,12 +289,15 @@ export class GammaClient {
   ): GammaMarket[] {
     let filtered = markets;
 
-    if (options.tags && options.tags.length > 0) {
-      const tagSet = new Set(options.tags.map(t => t.toLowerCase()));
-      filtered = filtered.filter(m =>
-        m.tags.some(t => tagSet.has(t.toLowerCase()))
-      );
-    }
+    // Note: Tag filtering is disabled because Gamma API doesn't populate tags field
+    // The API returns tags=null for all markets, making local filtering impossible
+    // TODO: Re-enable when/if Gamma API starts returning tags
+    // if (options.tags && options.tags.length > 0) {
+    //   const tagSet = new Set(options.tags.map(t => t.toLowerCase()));
+    //   filtered = filtered.filter(m =>
+    //     m.tags.some(t => tagSet.has(t.toLowerCase()))
+    //   );
+    // }
 
     if (options.active !== undefined) {
       filtered = filtered.filter(m => m.active === options.active);
@@ -397,6 +443,31 @@ export class GammaClient {
   } = {}): Promise<GammaEvent[]> {
     const allEvents = await this.getAllEvents({ ...options, active: true });
     return allEvents.filter(e => !e.closed && !e.archived);
+  }
+
+  // ==================== Tags API ====================
+
+  /**
+   * Get all available tags
+   * @returns Array of tags with id, label, and slug
+   */
+  async getTags(): Promise<GammaTag[]> {
+    const tags = await this.fetch<GammaTag[]>('/tags');
+    return tags;
+  }
+
+  /**
+   * Search tags by label (case-insensitive)
+   * @param query Search query
+   * @returns Filtered tags matching the query
+   */
+  async searchTags(query: string): Promise<GammaTag[]> {
+    const tags = await this.getTags();
+    const queryLower = query.toLowerCase();
+    return tags.filter(t =>
+      t.label.toLowerCase().includes(queryLower) ||
+      t.slug.toLowerCase().includes(queryLower)
+    );
   }
 }
 

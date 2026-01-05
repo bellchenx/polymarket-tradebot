@@ -12,7 +12,7 @@ import {
   RECONNECT_MAX_DELAY_MS,
 } from '../constants.js';
 import {
-  parseWSMessage,
+  parseWSMessageWithError,
   type WSMessage,
   type WSOrderMessage,
   type WSSubscribeMessage,
@@ -38,6 +38,12 @@ const DEFAULT_OPTIONS: Required<WSClientOptions> = {
   heartbeatInterval: WS_HEARTBEAT_INTERVAL_MS,
 };
 
+// Thresholds for error alerts (emit event when crossed)
+const ERROR_THRESHOLDS = [10, 50, 100, 500, 1000];
+
+// Max number of invalid message samples to store for debugging
+const MAX_INVALID_SAMPLES = 5;
+
 export class ClobWSClient extends EventEmitter {
   private marketWs: WebSocket | null = null;
   private userWs: WebSocket | null = null;
@@ -49,6 +55,9 @@ export class ClobWSClient extends EventEmitter {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly options: Required<WSClientOptions>;
   private readonly logger;
+  private invalidCount = 0;
+  private lastThresholdAlerted = 0;
+  private invalidSamples: string[] = [];
 
   constructor(options: WSClientOptions = {}) {
     super();
@@ -110,20 +119,113 @@ export class ClobWSClient extends EventEmitter {
       const parseStart = process.hrtime.bigint();
       const rawData = JSON.parse(data.toString());
 
-      // Validate message using Zod schema (included in parse timing)
-      const message = parseWSMessage(rawData);
-      metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
-
-      if (!message) {
-        metrics.inc(METRIC_NAMES.WS_MESSAGES_INVALID);
-        this.logger.warn(
-          { data: data.toString().slice(0, 200) },
-          'Invalid WebSocket message format - validation failed'
-        );
+      // Handle batch messages (arrays of updates)
+      // Polymarket sometimes sends multiple updates in a single WebSocket message
+      if (Array.isArray(rawData)) {
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
+        this.logger.debug({ count: rawData.length }, 'Received batch message');
+        for (const item of rawData) {
+          // Process each item in the batch individually
+          this.processMarketItem(item);
+        }
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_HANDLE).recordDuration(start);
         return;
       }
 
-      switch (message.type) {
+      // Handle market metadata updates (new market announcements)
+      // These have fields like: id, question, market, slug, description (no event_type)
+      // Check for numeric ID string and question to identify market metadata
+      const isMarketMetadata = (
+        typeof rawData.id === 'string' &&
+        typeof rawData.question === 'string' &&
+        typeof rawData.market === 'string' &&
+        typeof rawData.slug === 'string' &&
+        !rawData.event_type
+      );
+      if (isMarketMetadata) {
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
+        metrics.inc(METRIC_NAMES.WS_MARKET_UPDATES);
+        this.logger.debug(
+          { marketId: rawData.id, slug: rawData.slug },
+          'Received market metadata update'
+        );
+        this.emit('market_update', rawData);
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_HANDLE).recordDuration(start);
+        return;
+      }
+
+      // Handle control messages that use 'type' instead of 'event_type'
+      // These are subscription acknowledgments like {"type": "connected"} or {"type": "subscribed"}
+      if (rawData.type && !rawData.event_type) {
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
+        if (rawData.type === 'connected' || rawData.type === 'subscribed') {
+          this.logger.debug({ type: rawData.type }, 'Received market channel control message');
+          this.emit('market:ack');
+        } else if (rawData.type === 'error') {
+          this.logger.error({ error: rawData }, 'Market channel error');
+          this.emit('market:error', rawData);
+        } else {
+          // Unknown control message type - log but don't count as invalid
+          this.logger.debug({ type: rawData.type, data: rawData }, 'Unknown control message type');
+        }
+        // Record handle time for control messages
+        metrics.histogram(METRIC_NAMES.WS_MESSAGE_HANDLE).recordDuration(start);
+        return;
+      }
+
+      // Validate message using Zod schema (included in parse timing)
+      const parseResult = parseWSMessageWithError(rawData);
+      metrics.histogram(METRIC_NAMES.WS_MESSAGE_PARSE).recordDuration(parseStart);
+
+      if (!parseResult.success) {
+        metrics.inc(METRIC_NAMES.WS_MESSAGES_INVALID);
+        this.invalidCount++;
+
+        // Store sample for debugging (keep only the last MAX_INVALID_SAMPLES)
+        const sample = data.toString().slice(0, 500); // Increased to 500 chars for better debugging
+        if (this.invalidSamples.length >= MAX_INVALID_SAMPLES) {
+          this.invalidSamples.shift();
+        }
+        this.invalidSamples.push(sample);
+
+        // Log detailed validation error at info level (always visible)
+        // This is critical for debugging schema mismatches
+        this.logger.info(
+          {
+            eventType: parseResult.eventType,
+            error: parseResult.error,
+            sample: sample.slice(0, 200),
+          },
+          'WebSocket message validation failed'
+        );
+
+        // Emit validation_error event for each failure (TUI can listen to this)
+        this.emit('validation_error', {
+          eventType: parseResult.eventType,
+          error: parseResult.error,
+          sample: sample.slice(0, 200),
+        });
+
+        // Check if we crossed a threshold for alerts
+        const nextThreshold = ERROR_THRESHOLDS.find(t => t > this.lastThresholdAlerted && this.invalidCount >= t);
+        if (nextThreshold) {
+          this.lastThresholdAlerted = nextThreshold;
+          this.logger.error(
+            { count: this.invalidCount, threshold: nextThreshold },
+            'WebSocket validation error threshold crossed'
+          );
+          this.emit('error_threshold', {
+            count: this.invalidCount,
+            threshold: nextThreshold,
+            sample,
+          });
+        }
+        return;
+      }
+
+      const message = parseResult.data;
+
+      switch (message.event_type) {
         case 'book':
           metrics.inc(METRIC_NAMES.WS_BOOK_MESSAGE);
           this.emit('book', message);
@@ -170,6 +272,86 @@ export class ClobWSClient extends EventEmitter {
         { error: error instanceof Error ? error.message : String(error), data: data.toString().slice(0, 200) },
         'Failed to parse market message'
       );
+    }
+  }
+
+  /**
+   * Process a single market item (used for both individual messages and batch items)
+   */
+  private processMarketItem(item: unknown): void {
+    // Check for market metadata updates (have id, question, market, slug but no event_type)
+    const rawItem = item as Record<string, unknown>;
+    const isMarketMetadata = (
+      typeof rawItem.id === 'string' &&
+      typeof rawItem.question === 'string' &&
+      typeof rawItem.market === 'string' &&
+      typeof rawItem.slug === 'string' &&
+      !rawItem.event_type
+    );
+    if (isMarketMetadata) {
+      metrics.inc(METRIC_NAMES.WS_MARKET_UPDATES);
+      this.logger.debug(
+        { marketId: rawItem.id, slug: rawItem.slug },
+        'Batch: received market metadata update'
+      );
+      this.emit('market_update', rawItem);
+      return;
+    }
+
+    // Validate message using Zod schema
+    const parseResult = parseWSMessageWithError(item);
+
+    if (!parseResult.success) {
+      // Log validation errors at info level for debugging
+      const sample = JSON.stringify(item).slice(0, 200);
+      this.logger.info(
+        {
+          eventType: parseResult.eventType,
+          error: parseResult.error,
+          sample,
+        },
+        'Batch item validation failed'
+      );
+      // Emit validation_error event for TUI visibility
+      this.emit('validation_error', {
+        eventType: parseResult.eventType,
+        error: parseResult.error,
+        sample,
+        isBatch: true,
+      });
+      return;
+    }
+
+    const message = parseResult.data;
+
+    switch (message.event_type) {
+      case 'book':
+        metrics.inc(METRIC_NAMES.WS_BOOK_MESSAGE);
+        this.emit('book', message);
+        break;
+      case 'price_change':
+        metrics.inc(METRIC_NAMES.WS_PRICE_CHANGE_MESSAGE);
+        this.emit('price_change', message);
+        break;
+      case 'last_trade_price':
+        this.emit('last_trade_price', message);
+        break;
+      case 'tick_size_change':
+        this.emit('tick_size_change', message);
+        break;
+      case 'best_bid_ask':
+        this.emit('best_bid_ask', message);
+        break;
+      case 'new_market':
+        this.emit('new_market', message);
+        break;
+      case 'market_resolved':
+        this.emit('market_resolved', message);
+        break;
+      case 'connected':
+      case 'error':
+        // Already handled at top level, skip in batch
+        break;
     }
   }
 
@@ -312,19 +494,19 @@ export class ClobWSClient extends EventEmitter {
   }
 
   private handleUserMessage(message: WSMessage): void {
-    switch (message.type) {
+    switch (message.event_type) {
       case 'order_placed':
       case 'order_filled':
       case 'order_cancelled':
         this.emit('order', message as WSOrderMessage);
-        this.emit(message.type, message as WSOrderMessage);
+        this.emit(message.event_type, message as WSOrderMessage);
         break;
       case 'error':
         this.logger.error({ message: (message as { message: string }).message }, 'User channel error');
         this.emit('user:error', new Error((message as { message: string }).message));
         break;
       default:
-        this.logger.debug({ type: message.type }, 'Unknown user message type');
+        this.logger.debug({ event_type: message.event_type }, 'Unknown user message type');
     }
   }
 
@@ -420,6 +602,14 @@ export class ClobWSClient extends EventEmitter {
    */
   getSubscribedAssets(): string[] {
     return Array.from(this.subscribedAssets);
+  }
+
+  /**
+   * Get samples of recent invalid messages for debugging
+   * @returns Array of message samples (up to MAX_INVALID_SAMPLES)
+   */
+  getInvalidSamples(): string[] {
+    return [...this.invalidSamples];
   }
 }
 
