@@ -12,6 +12,12 @@ export interface TUIOptions {
 
   // Socket path for client mode
   socketPath?: string;
+
+  // Whether to run market sync on startup (default: true for unified mode)
+  runSync?: boolean;
+
+  // Callback when sync completes (used to trigger bot startup after TUI renders)
+  onSyncComplete?: () => void;
 }
 
 // Store options globally for access by hooks

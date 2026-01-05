@@ -4,8 +4,9 @@
  * Handles incoming IPC requests from TUI clients.
  */
 
+import { EventEmitter } from 'events';
 import type { IPCServer } from './server.js';
-import type { IPCRequest, IPCResponse, AppState, MarketTick } from './protocol.js';
+import type { IPCRequest, IPCResponse, AppState, MarketTick, CushionData } from './protocol.js';
 import {
   getBotState,
   setBotState,
@@ -22,14 +23,34 @@ import {
 } from '../../db/queries.js';
 import { isPaperMode, getConfig } from '../../config.js';
 import { getClobWSClient } from '../../clients/clob-ws.js';
+import { getOrderBookManager } from '../../core/book.js';
+import { metrics } from '../../perf/index.js';
 
 // Track last prices for change calculation
 const lastPrices = new Map<string, number>();
+
+// Global event emitter for handler events (like restart)
+export const handlerEvents = new EventEmitter();
+
+// Reference to the IPC server for broadcasting
+let ipcServerRef: IPCServer | null = null;
+
+/**
+ * Broadcast an info message to all connected TUI clients
+ */
+export function broadcastInfo(message: string): void {
+  if (ipcServerRef) {
+    ipcServerRef.notifyAll({ type: 'INFO', message });
+  }
+}
 
 /**
  * Attach request handlers to an IPC server
  */
 export function attachRequestHandler(server: IPCServer): void {
+  // Store reference for broadcasting
+  ipcServerRef = server;
+
   server.on('request', (_socket, request, respond) => {
     try {
       const response = handleRequest(request);
@@ -101,32 +122,98 @@ function handleRequest(request: IPCRequest): IPCResponse {
     case 'GET_STATE':
       return { type: 'STATE', state: buildAppState() };
 
-    case 'GET_METRICS':
-      // TODO: Integrate with MetricsRegistry when available
+    case 'GET_METRICS': {
+      const snapshot = metrics.getSnapshot();
+      // Add WebSocket invalid message samples for debugging
+      try {
+        const wsClient = getClobWSClient();
+        snapshot.wsInvalidSamples = wsClient.getInvalidSamples();
+      } catch {
+        // WebSocket client may not be available
+      }
       return {
         type: 'METRICS',
-        metrics: {
-          histograms: {},
-          counters: {},
-          gauges: {},
-          timestamp: Date.now(),
-        },
+        metrics: snapshot,
       };
+    }
 
     case 'GET_CONFIG':
       return {
         type: 'CONFIG',
         config: {
-          'strategy.cushionMin': parseFloat(getRuntimeConfig('strategy.cushionMin') ?? '0.02'),
+          'strategy.cushionMin': parseFloat(getRuntimeConfig('strategy.cushionMin') ?? '0.005'),
           'strategy.maxPosition': parseFloat(getRuntimeConfig('strategy.maxPosition') ?? '1000'),
-          'strategy.depthUsageRatio': parseFloat(getRuntimeConfig('strategy.depthUsageRatio') ?? '0.1'),
-          'strategy.maxSharesPerTrade': parseFloat(getRuntimeConfig('strategy.maxSharesPerTrade') ?? '100'),
-          'risk.maxDailyLoss': parseFloat(getRuntimeConfig('risk.maxDailyLoss') ?? '100'),
+          'strategy.depthUsageRatio': parseFloat(getRuntimeConfig('strategy.depthUsageRatio') ?? '0.8'),
+          'strategy.maxSharesPerTrade': parseFloat(getRuntimeConfig('strategy.maxSharesPerTrade') ?? '1000'),
+          'strategy.maxMarketsToTrack': parseFloat(getRuntimeConfig('strategy.maxMarketsToTrack') ?? '1000'),
+          'strategy.syncWithinDays': parseFloat(getRuntimeConfig('strategy.syncWithinDays') ?? '365'),
+          'strategy.monitorLimit': parseFloat(getRuntimeConfig('strategy.monitorLimit') ?? '1000'),
+          'strategy.tagId': getRuntimeConfig('strategy.tagId') ?? '',
+          'strategy.marketFilterMode': getRuntimeConfig('strategy.marketFilterMode') ?? 'all',
+          'strategy.marketNewWithinMins': parseFloat(getRuntimeConfig('strategy.marketNewWithinMins') ?? '10080'),
+          'strategy.marketEndingSoonMins': parseFloat(getRuntimeConfig('strategy.marketEndingSoonMins') ?? '10080'),
+          'priority.newMarketMins': parseFloat(getRuntimeConfig('priority.newMarketMins') ?? '120'),
+          'priority.endingSoonMins': parseFloat(getRuntimeConfig('priority.endingSoonMins') ?? '600'),
+          'risk.maxDailyLoss': parseFloat(getRuntimeConfig('risk.maxDailyLoss') ?? '200'),
           'risk.maxOrderRate': parseFloat(getRuntimeConfig('risk.maxOrderRate') ?? '10'),
           'risk.maxConsecutiveLosses': parseFloat(getRuntimeConfig('risk.maxConsecutiveLosses') ?? '5'),
           'tui.refreshInterval': parseFloat(getRuntimeConfig('tui.refreshInterval') ?? '1000'),
         },
       };
+
+    case 'GET_CUSHIONS': {
+      const config = getConfig();
+      const feeRate = config.strategy.feeRate;
+      const cushionMin = config.strategy.cushionMin;
+      const trackedMarkets = getActiveTrackedMarkets();
+      const cushions: CushionData[] = [];
+
+      try {
+        const bookManager = getOrderBookManager();
+        for (const market of trackedMarkets) {
+          const spread = bookManager.calculateCombinedSpread(
+            market.token_id_yes,
+            market.token_id_no
+          );
+
+          const slug = market.slug ?? market.market_id;
+          if (spread) {
+            const effectiveCushion = spread.cushion - feeRate;
+            cushions.push({
+              marketId: market.market_id,
+              slug,
+              yesAsk: spread.yesAsk,
+              noAsk: spread.noAsk,
+              combinedAsk: spread.combinedAsk,
+              cushion: spread.cushion,
+              effectiveCushion,
+              meetsThreshold: effectiveCushion >= cushionMin,
+            });
+          } else {
+            // No order book data for this market
+            cushions.push({
+              marketId: market.market_id,
+              slug,
+              yesAsk: 0,
+              noAsk: 0,
+              combinedAsk: 0,
+              cushion: 0,
+              effectiveCushion: 0,
+              meetsThreshold: false,
+            });
+          }
+        }
+      } catch {
+        // Order book manager may not be initialized
+      }
+
+      return {
+        type: 'CUSHIONS',
+        cushions,
+        feeRate,
+        cushionMin,
+      };
+    }
 
     case 'GET_ORDERBOOK':
       // TODO: Get orderbook from OrderBookManager
@@ -167,6 +254,17 @@ function handleRequest(request: IPCRequest): IPCResponse {
         payload: JSON.stringify({ source: 'tui' }),
       });
       return { type: 'OK', message: 'Resumed' };
+
+    case 'RESTART':
+      insertEvent({
+        event_type: 'RESTART',
+        entity_type: 'bot',
+        entity_id: null,
+        payload: JSON.stringify({ source: 'tui' }),
+      });
+      // Emit restart event - the CLI will handle the actual restart
+      setImmediate(() => handlerEvents.emit('restart'));
+      return { type: 'OK', message: 'Restarting bot...' };
 
     case 'UPDATE_CONFIG':
       setRuntimeConfig(request.key, request.value);

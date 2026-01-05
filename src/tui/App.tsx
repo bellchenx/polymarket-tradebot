@@ -14,9 +14,11 @@ import { Terminal, createEntry, type OutputEntry } from './components/Terminal.j
 import { CommandInput } from './components/CommandInput.js';
 import { Separator } from './components/Separator.js';
 import { ConfigMenu } from './components/ConfigMenu.js';
+import { SyncScreen } from './components/SyncScreen.js';
 import { executeCommand, isQuitCommand, isClearCommand } from './commands/index.js';
 import { colors } from './utils/colors.js';
 import type { RuntimeConfig } from './ipc/protocol.js';
+import type { SyncResult } from '../core/market-sync.js';
 
 /**
  * Main app content with terminal layout
@@ -30,6 +32,9 @@ function AppContent() {
     socketPath: options.socketPath,
     autoConnect: true,
   });
+
+  // Sync state - show sync screen first in unified mode
+  const [syncComplete, setSyncComplete] = useState(!options.runSync);
 
   // Terminal output entries
   const [entries, setEntries] = useState<OutputEntry[]>([]);
@@ -139,10 +144,10 @@ function AppContent() {
     addEntry({
       id: alertKey,
       timestamp: Date.now(),
-      type: 'notification',
+      type: 'alert',
       content: (
         <Text color={colors.warning}>
-          [ALERT] {latestAlert.title}: {latestAlert.body}
+          {latestAlert.title}: {latestAlert.body}
         </Text>
       ),
     });
@@ -189,6 +194,21 @@ function AppContent() {
       </Text>
     )));
   }, [state.lastTick, addEntry]);
+
+  // Display info messages as they arrive
+  const lastInfoRef = useRef<string | null>(null);
+  useEffect(() => {
+    const info = state.lastInfo;
+    if (!info) return;
+
+    // Dedupe by message content
+    if (lastInfoRef.current === info) return;
+    lastInfoRef.current = info;
+
+    addEntry(createEntry('notification', (
+      <Text color={colors.textMuted}>{info}</Text>
+    )));
+  }, [state.lastInfo, addEntry]);
 
   // Handle command submission
   const handleCommand = useCallback(async (input: string) => {
@@ -251,6 +271,29 @@ function AppContent() {
   const handleFetchConfig = useCallback(async () => {
     return daemon.getConfig();
   }, [daemon]);
+
+  // Handle sync completion
+  const handleSyncComplete = useCallback((result: SyncResult | null) => {
+    setSyncComplete(true);
+
+    // Add sync result to terminal entries if we got results
+    if (result) {
+      const summary = result.aborted
+        ? `Sync skipped: ${result.totalFetched} markets fetched (partial)`
+        : `Sync complete: ${result.newMarkets} new, ${result.updatedMarkets} updated`;
+      addEntry(createEntry('system', (
+        <Text color={colors.textMuted}>{summary}</Text>
+      )));
+    }
+
+    // Notify parent that sync is complete (triggers bot startup)
+    options.onSyncComplete?.();
+  }, [addEntry, options]);
+
+  // If sync not complete, show sync screen
+  if (!syncComplete) {
+    return <SyncScreen onComplete={handleSyncComplete} />;
+  }
 
   // If config modal is open, render only the config menu
   if (state.modalOpen === 'config') {

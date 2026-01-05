@@ -21,9 +21,32 @@ export async function startTUI(options: TUIOptions = { mode: 'unified' }): Promi
 
   setTUIOptions(options);
 
-  const { waitUntilExit } = render(<App />);
+  // Handle stdin errors gracefully (EIO on Ctrl+C)
+  process.stdin.on('error', (err) => {
+    // Ignore EIO errors - they happen when terminal closes
+    if ((err as NodeJS.ErrnoException).code === 'EIO') {
+      return;
+    }
+    // Log other errors but don't crash
+    console.error('stdin error:', err.message);
+  });
 
-  await waitUntilExit();
+  const { waitUntilExit, unmount } = render(<App />);
+
+  // Handle SIGINT gracefully
+  const cleanup = () => {
+    unmount();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+
+  try {
+    await waitUntilExit();
+  } catch (err) {
+    // Ignore errors during exit
+  }
 }
 
 /**

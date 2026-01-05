@@ -24,6 +24,17 @@ export interface CircuitBreakerState {
   resetAt: number | null;
 }
 
+export interface CushionData {
+  marketId: string;
+  slug: string;
+  yesAsk: number;
+  noAsk: number;
+  combinedAsk: number;
+  cushion: number;
+  effectiveCushion: number;  // After fee deduction
+  meetsThreshold: boolean;
+}
+
 export interface PositionState extends Omit<Position, 'paper'> {
   unrealized_pnl: number;
   current_price: number;
@@ -41,20 +52,9 @@ export interface OrderBookState {
   timestamp: number;
 }
 
-export interface MetricsSnapshot {
-  histograms: Record<string, {
-    count: number;
-    min: number;
-    max: number;
-    avg: number;
-    p50: number;
-    p95: number;
-    p99: number;
-  }>;
-  counters: Record<string, number>;
-  gauges: Record<string, number>;
-  timestamp: number;
-}
+// Import and re-export MetricsSnapshot from perf module to avoid type duplication
+import type { MetricsSnapshot as PerfMetricsSnapshot } from '../../perf/index.js';
+export type MetricsSnapshot = PerfMetricsSnapshot;
 
 export interface RuntimeConfig {
   // Strategy parameters
@@ -62,6 +62,18 @@ export interface RuntimeConfig {
   'strategy.maxPosition': number;
   'strategy.depthUsageRatio': number;
   'strategy.maxSharesPerTrade': number;
+  'strategy.maxMarketsToTrack': number;
+  // Market sync settings
+  'strategy.syncWithinDays': number;     // Track markets ending within this many days (default: 365)
+  'strategy.monitorLimit': number;       // Max markets to monitor via WebSocket (default: 1000)
+  'strategy.tagId': string;              // Filter by tag ID (e.g., '235' for Bitcoin, '126' for Trump, '' for all)
+  // Market filtering
+  'strategy.marketFilterMode': string;  // 'all' | 'new' | 'ending' | 'both'
+  'strategy.marketNewWithinMins': number;
+  'strategy.marketEndingSoonMins': number;
+  // Priority thresholds (for market rotation)
+  'priority.newMarketMins': number;      // Markets added within this time are "new" (default: 120)
+  'priority.endingSoonMins': number;     // Markets ending within this time are "ending soon" (default: 600)
   // Risk limits
   'risk.maxDailyLoss': number;
   'risk.maxOrderRate': number;
@@ -106,10 +118,12 @@ export type IPCRequest =
   | { type: 'GET_STATE' }
   | { type: 'GET_METRICS' }
   | { type: 'GET_CONFIG' }
+  | { type: 'GET_CUSHIONS' }
   | { type: 'GET_ORDERBOOK'; marketId: string }
   | { type: 'GET_KRI_HISTORY'; limit?: number }
   | { type: 'HALT'; reason?: string }
   | { type: 'RESUME' }
+  | { type: 'RESTART' }
   | { type: 'UPDATE_CONFIG'; key: keyof RuntimeConfig; value: string }
   | { type: 'ADD_MARKET'; tag: string }
   | { type: 'REMOVE_MARKET'; marketId: string }
@@ -129,6 +143,7 @@ export type IPCResponse =
   | { type: 'STATE'; state: AppState }
   | { type: 'METRICS'; metrics: MetricsSnapshot }
   | { type: 'CONFIG'; config: Partial<RuntimeConfig> }
+  | { type: 'CUSHIONS'; cushions: CushionData[]; feeRate: number; cushionMin: number }
   | { type: 'ORDERBOOK'; orderbook: OrderBookState }
   | { type: 'KRI_HISTORY'; snapshots: KRISnapshotRow[] }
   | { type: 'OK'; message?: string }
@@ -157,6 +172,7 @@ export type IPCNotification =
   | { type: 'CIRCUIT_BREAKER'; breaker: CircuitBreakerState }
   | { type: 'METRICS_UPDATE'; metrics: MetricsSnapshot }
   | { type: 'MARKET_TICK'; tick: MarketTick }
+  | { type: 'INFO'; message: string }
   | { type: 'SHUTDOWN'; reason: string };
 
 // =============================================================================
@@ -205,8 +221,8 @@ export function parseMessages(buffer: string): [IPCMessage[], string] {
  */
 export function isRequest(payload: unknown): payload is IPCRequest {
   return typeof payload === 'object' && payload !== null && 'type' in payload &&
-    ['PING', 'GET_STATE', 'GET_METRICS', 'GET_CONFIG', 'GET_ORDERBOOK', 'GET_KRI_HISTORY',
-     'HALT', 'RESUME', 'UPDATE_CONFIG', 'ADD_MARKET', 'REMOVE_MARKET', 'CLOSE_POSITION',
+    ['PING', 'GET_STATE', 'GET_METRICS', 'GET_CONFIG', 'GET_CUSHIONS', 'GET_ORDERBOOK', 'GET_KRI_HISTORY',
+     'HALT', 'RESUME', 'RESTART', 'UPDATE_CONFIG', 'ADD_MARKET', 'REMOVE_MARKET', 'CLOSE_POSITION',
      'ACKNOWLEDGE_ALERT', 'SUBSCRIBE', 'UNSUBSCRIBE'].includes((payload as { type: string }).type);
 }
 
@@ -216,5 +232,5 @@ export function isRequest(payload: unknown): payload is IPCRequest {
 export function isNotification(payload: unknown): payload is IPCNotification {
   return typeof payload === 'object' && payload !== null && 'type' in payload &&
     ['STATE_UPDATE', 'ALERT', 'ORDER_UPDATE', 'POSITION_UPDATE', 'ORDERBOOK_UPDATE',
-     'CIRCUIT_BREAKER', 'METRICS_UPDATE', 'MARKET_TICK', 'SHUTDOWN'].includes((payload as { type: string }).type);
+     'CIRCUIT_BREAKER', 'METRICS_UPDATE', 'MARKET_TICK', 'INFO', 'SHUTDOWN'].includes((payload as { type: string }).type);
 }
