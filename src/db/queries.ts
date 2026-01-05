@@ -148,6 +148,10 @@ export interface TrackedMarketRow {
   token_id_yes: string;
   token_id_no: string;
   slug: string | null;
+  start_date: number | null;  // Unix timestamp when market started accepting orders
+  end_date: number | null;  // Unix timestamp when market ends (for priority sorting)
+  last_opportunity_at: number | null;  // Unix timestamp of last detected opportunity
+  has_liquidity: number;  // 1 if both YES and NO tokens have bids and asks
   added_at: number;
   active: number;
 }
@@ -171,6 +175,7 @@ let stmts: {
   insertAlert?: Database.Statement;
   getUnacknowledgedAlerts?: Database.Statement;
   acknowledgeAlert?: Database.Statement;
+  acknowledgeAlertsByCode?: Database.Statement;
   insertEvent?: Database.Statement;
   getRecentEvents?: Database.Statement;
   getBotState?: Database.Statement;
@@ -189,8 +194,12 @@ let stmts: {
   getActiveTrackedMarkets?: Database.Statement;
   getAllTrackedMarkets?: Database.Statement;
   addTrackedMarket?: Database.Statement;
+  updateTrackedMarketEndDate?: Database.Statement;
+  recordMarketOpportunity?: Database.Statement;
   removeTrackedMarket?: Database.Statement;
   setTrackedMarketActive?: Database.Statement;
+  getLowestPriorityMarket?: Database.Statement;
+  updateMarketLiquidity?: Database.Statement;
 } = {};
 
 function getStmts() {
@@ -257,6 +266,7 @@ function getStmts() {
     `),
     getUnacknowledgedAlerts: db.prepare('SELECT * FROM alerts WHERE acknowledged = 0 ORDER BY created_at DESC LIMIT ?'),
     acknowledgeAlert: db.prepare('UPDATE alerts SET acknowledged = 1 WHERE id = ?'),
+    acknowledgeAlertsByCode: db.prepare('UPDATE alerts SET acknowledged = 1 WHERE code = ? AND acknowledged = 0'),
 
     // Events
     insertEvent: db.prepare('INSERT INTO events (event_type, entity_type, entity_id, payload) VALUES (@event_type, @entity_type, @entity_id, @payload)'),
@@ -305,12 +315,70 @@ function getStmts() {
     getActiveTrackedMarkets: db.prepare('SELECT * FROM tracked_markets WHERE active = 1 ORDER BY added_at'),
     getAllTrackedMarkets: db.prepare('SELECT * FROM tracked_markets ORDER BY added_at'),
     addTrackedMarket: db.prepare(`
-      INSERT INTO tracked_markets (market_id, condition_id, token_id_yes, token_id_no, slug)
-      VALUES (@market_id, @condition_id, @token_id_yes, @token_id_no, @slug)
-      ON CONFLICT(market_id) DO UPDATE SET active = 1
+      INSERT INTO tracked_markets (market_id, condition_id, token_id_yes, token_id_no, slug, start_date, end_date)
+      VALUES (@market_id, @condition_id, @token_id_yes, @token_id_no, @slug, @start_date, @end_date)
+      ON CONFLICT(market_id) DO UPDATE SET
+        active = 1,
+        start_date = COALESCE(@start_date, start_date),
+        end_date = COALESCE(@end_date, end_date)
     `),
+    updateTrackedMarketEndDate: db.prepare('UPDATE tracked_markets SET end_date = @end_date WHERE market_id = @market_id'),
+    recordMarketOpportunity: db.prepare('UPDATE tracked_markets SET last_opportunity_at = unixepoch() WHERE market_id = ?'),
     removeTrackedMarket: db.prepare('UPDATE tracked_markets SET active = 0 WHERE market_id = ?'),
     setTrackedMarketActive: db.prepare('UPDATE tracked_markets SET active = @active WHERE market_id = @market_id'),
+    // Get lowest priority market for replacement:
+    // Priority (highest to lowest):
+    //   1. Had opportunity in last 30 days - HIGHEST priority, never replace
+    //   2. New market that ends soon
+    //   3. Market ending soon
+    //   4. New market
+    //   5. Everything else - lowest priority, can be replaced
+    // Thresholds are configurable via @newMarketSecs and @endingSoonSecs
+    // This query returns the LOWEST priority market (best candidate for replacement)
+    getLowestPriorityMarket: db.prepare(`
+      SELECT * FROM tracked_markets
+      WHERE active = 1
+      ORDER BY
+        CASE
+          -- Priority 1: Had opportunity in last 30 days (highest - score 4)
+          WHEN last_opportunity_at IS NOT NULL
+               AND (unixepoch() - last_opportunity_at) <= 2592000
+          THEN 4
+
+          -- Priority 2: New AND ending soon (score 3)
+          WHEN (unixepoch() - added_at) <= @newMarketSecs
+               AND end_date IS NOT NULL
+               AND (end_date - unixepoch()) <= @endingSoonSecs
+               AND (end_date - unixepoch()) > 0
+          THEN 3
+
+          -- Priority 3: Ending soon (score 2)
+          WHEN end_date IS NOT NULL
+               AND (end_date - unixepoch()) <= @endingSoonSecs
+               AND (end_date - unixepoch()) > 0
+          THEN 2
+
+          -- Priority 4: New market (score 1)
+          WHEN (unixepoch() - added_at) <= @newMarketSecs
+          THEN 1
+
+          -- Priority 5: Everything else (lowest - score 0)
+          ELSE 0
+        END ASC,
+
+        -- Within same priority tier, prefer replacing markets WITHOUT liquidity first
+        has_liquidity ASC,
+
+        -- Then prefer replacing markets with far-off/no end dates
+        CASE WHEN end_date IS NULL THEN 0 ELSE end_date END DESC,
+
+        -- Then older markets first
+        added_at ASC
+      LIMIT 1
+    `),
+
+    // Update liquidity status for a market
+    updateMarketLiquidity: db.prepare('UPDATE tracked_markets SET has_liquidity = @has_liquidity WHERE market_id = @market_id'),
   };
 
   return stmts;
@@ -403,6 +471,11 @@ export function getUnacknowledgedAlerts(limit: number = 100): Alert[] {
 
 export function acknowledgeAlert(id: number): void {
   execute(getStmts().acknowledgeAlert!, id);
+}
+
+export function acknowledgeAlertsByCode(code: string): number {
+  const result = execute(getStmts().acknowledgeAlertsByCode!, code);
+  return result.changes;
 }
 
 // =============================================================================
@@ -551,6 +624,8 @@ export function addTrackedMarket(market: {
   token_id_yes: string;
   token_id_no: string;
   slug?: string;
+  start_date?: number;  // Unix timestamp when market started
+  end_date?: number;  // Unix timestamp when market ends
 }): void {
   execute(getStmts().addTrackedMarket!, {
     market_id: market.market_id,
@@ -558,7 +633,25 @@ export function addTrackedMarket(market: {
     token_id_yes: market.token_id_yes,
     token_id_no: market.token_id_no,
     slug: market.slug ?? null,
+    start_date: market.start_date ?? null,
+    end_date: market.end_date ?? null,
   });
+}
+
+export function updateTrackedMarketEndDate(marketId: string, endDate: number | null): void {
+  execute(getStmts().updateTrackedMarketEndDate!, {
+    market_id: marketId,
+    end_date: endDate,
+  });
+}
+
+/**
+ * Record that an opportunity was detected for a market.
+ * This updates last_opportunity_at to current time, giving the market
+ * highest priority protection from replacement for 30 days.
+ */
+export function recordMarketOpportunity(marketId: string): void {
+  getStmts().recordMarketOpportunity!.run(marketId);
 }
 
 export function removeTrackedMarket(marketId: string): void {
@@ -570,5 +663,225 @@ export function setTrackedMarketActive(marketId: string, active: boolean): void 
     market_id: marketId,
     active: active ? 1 : 0,
   });
+}
+
+/**
+ * Get the lowest priority market for potential replacement.
+ * Priority order (highest to lowest - these are PROTECTED from replacement):
+ * 1. Had opportunity detected in last 30 days (HIGHEST protection)
+ * 2. New market that ends soon
+ * 3. Any market ending soon
+ * 4. New market
+ * 5. Everything else (lowest priority - best candidates for replacement)
+ *
+ * @param newMarketMins - Markets added within this many minutes are "new" (default: 120)
+ * @param endingSoonMins - Markets ending within this many minutes are "ending soon" (default: 600)
+ * Returns the market with lowest priority (best candidate for replacement).
+ */
+export function getLowestPriorityMarket(
+  newMarketMins: number = 120,
+  endingSoonMins: number = 600
+): TrackedMarketRow | undefined {
+  return queryOne<TrackedMarketRow>(getStmts().getLowestPriorityMarket!, {
+    newMarketSecs: newMarketMins * 60,
+    endingSoonSecs: endingSoonMins * 60,
+  });
+}
+
+/**
+ * Bulk add tracked markets efficiently using a transaction.
+ * This is much faster than inserting one at a time for large batches.
+ * Uses INSERT OR REPLACE to update existing markets.
+ * @returns Number of markets added/updated
+ */
+export function bulkAddTrackedMarkets(markets: Array<{
+  market_id: string;
+  condition_id: string;
+  token_id_yes: string;
+  token_id_no: string;
+  slug?: string;
+  start_date?: number;
+  end_date?: number;
+}>): number {
+  if (markets.length === 0) return 0;
+
+  let count = 0;
+  transaction(() => {
+    const stmt = getStmts().addTrackedMarket!;
+    for (const market of markets) {
+      stmt.run({
+        market_id: market.market_id,
+        condition_id: market.condition_id,
+        token_id_yes: market.token_id_yes,
+        token_id_no: market.token_id_no,
+        slug: market.slug ?? null,
+        start_date: market.start_date ?? null,
+        end_date: market.end_date ?? null,
+      });
+      count++;
+    }
+  });
+
+  return count;
+}
+
+/**
+ * Get count of active tracked markets
+ */
+export function getTrackedMarketsCount(): number {
+  const db = getDatabase();
+  const result = db.prepare('SELECT COUNT(*) as count FROM tracked_markets WHERE active = 1').get() as { count: number };
+  return result.count;
+}
+
+/**
+ * Get all tracked markets ending within the specified number of days,
+ * sorted by end date (soonest first).
+ * @param withinDays - Number of days from now
+ * @param limit - Maximum number of markets to return (default: 10000)
+ */
+export function getTrackedMarketsEndingWithin(withinDays: number, limit: number = 10000): TrackedMarketRow[] {
+  const db = getDatabase();
+  const now = Math.floor(Date.now() / 1000);
+  const maxEndDate = now + (withinDays * 24 * 60 * 60);
+
+  return db.prepare(`
+    SELECT * FROM tracked_markets
+    WHERE active = 1
+      AND end_date IS NOT NULL
+      AND end_date > ?
+      AND end_date <= ?
+    ORDER BY end_date ASC
+    LIMIT ?
+  `).all(now, maxEndDate, limit) as TrackedMarketRow[];
+}
+
+/**
+ * Mark markets that have already ended as inactive.
+ * @returns Number of markets marked inactive
+ */
+export function markExpiredMarketsInactive(): number {
+  const db = getDatabase();
+  const now = Math.floor(Date.now() / 1000);
+  const result = db.prepare(`
+    UPDATE tracked_markets
+    SET active = 0
+    WHERE active = 1
+      AND end_date IS NOT NULL
+      AND end_date <= ?
+  `).run(now);
+  return result.changes;
+}
+
+/**
+ * Get high priority markets for WebSocket subscription.
+ * Returns markets sorted by priority (highest first):
+ * 1. Markets with recent opportunities
+ * 2. New markets that end soon
+ * 3. Markets ending soon
+ * 4. New markets
+ * 5. Everything else
+ *
+ * Within same priority tier, markets WITH liquidity are preferred.
+ *
+ * @param limit - Maximum number of markets to return
+ * @param newMarketMins - Markets added within this time are "new" (default: 120)
+ * @param endingSoonMins - Markets ending within this time are "ending soon" (default: 600)
+ */
+export function getHighPriorityMarkets(
+  limit: number,
+  newMarketMins: number = 120,
+  endingSoonMins: number = 600
+): TrackedMarketRow[] {
+  const db = getDatabase();
+  const newMarketSecs = newMarketMins * 60;
+  const endingSoonSecs = endingSoonMins * 60;
+
+  return db.prepare(`
+    SELECT * FROM tracked_markets
+    WHERE active = 1
+    ORDER BY
+      CASE
+        -- Priority 1: Had opportunity in last 30 days (highest - score 4)
+        WHEN last_opportunity_at IS NOT NULL
+             AND (unixepoch() - last_opportunity_at) <= 2592000
+        THEN 4
+
+        -- Priority 2: New AND ending soon (score 3)
+        WHEN (unixepoch() - added_at) <= ?
+             AND end_date IS NOT NULL
+             AND (end_date - unixepoch()) <= ?
+             AND (end_date - unixepoch()) > 0
+        THEN 3
+
+        -- Priority 3: Ending soon (score 2)
+        WHEN end_date IS NOT NULL
+             AND (end_date - unixepoch()) <= ?
+             AND (end_date - unixepoch()) > 0
+        THEN 2
+
+        -- Priority 4: New market (score 1)
+        WHEN (unixepoch() - added_at) <= ?
+        THEN 1
+
+        -- Priority 5: Everything else (lowest - score 0)
+        ELSE 0
+      END DESC,
+      -- Within same priority tier, prefer markets WITH liquidity
+      has_liquidity DESC,
+      -- Then prefer markets ending sooner
+      CASE WHEN end_date IS NULL THEN 2147483647 ELSE end_date END ASC,
+      -- Then newer markets first
+      added_at DESC
+    LIMIT ?
+  `).all(newMarketSecs, endingSoonSecs, endingSoonSecs, newMarketSecs, limit) as TrackedMarketRow[];
+}
+
+/**
+ * Check if a market exists in tracked_markets (regardless of active status)
+ */
+export function isMarketTracked(marketId: string): boolean {
+  const db = getDatabase();
+  const result = db.prepare('SELECT 1 FROM tracked_markets WHERE market_id = ? LIMIT 1').get(marketId);
+  return result !== undefined;
+}
+
+/**
+ * Update liquidity status for a single market.
+ * @param marketId - The market ID
+ * @param hasLiquidity - true if both YES and NO tokens have bids and asks
+ */
+export function updateMarketLiquidity(marketId: string, hasLiquidity: boolean): void {
+  execute(getStmts().updateMarketLiquidity!, {
+    market_id: marketId,
+    has_liquidity: hasLiquidity ? 1 : 0,
+  });
+}
+
+/**
+ * Bulk update liquidity status for multiple markets efficiently.
+ * Uses a transaction for better performance.
+ * @param updates - Array of {marketId, hasLiquidity} objects
+ * @returns Number of markets updated
+ */
+export function bulkUpdateMarketLiquidity(updates: Array<{
+  marketId: string;
+  hasLiquidity: boolean;
+}>): number {
+  if (updates.length === 0) return 0;
+
+  let count = 0;
+  transaction(() => {
+    const stmt = getStmts().updateMarketLiquidity!;
+    for (const update of updates) {
+      stmt.run({
+        market_id: update.marketId,
+        has_liquidity: update.hasLiquidity ? 1 : 0,
+      });
+      count++;
+    }
+  });
+
+  return count;
 }
 

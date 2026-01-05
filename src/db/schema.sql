@@ -134,6 +134,10 @@ CREATE TABLE IF NOT EXISTS tracked_markets (
   token_id_yes TEXT NOT NULL,
   token_id_no TEXT NOT NULL,
   slug TEXT,
+  start_date INTEGER,  -- Unix timestamp when market started accepting orders
+  end_date INTEGER,  -- Unix timestamp when market ends (for priority sorting)
+  last_opportunity_at INTEGER,  -- Unix timestamp of last detected opportunity (for priority)
+  has_liquidity INTEGER DEFAULT 0,  -- 1 if both YES and NO tokens have bids and asks
   added_at INTEGER DEFAULT (unixepoch()),
   active INTEGER DEFAULT 1
 );

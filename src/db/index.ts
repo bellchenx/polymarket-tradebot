@@ -56,7 +56,38 @@ export function initDatabase(): Database.Database {
   const schema = fs.readFileSync(schemaPath, 'utf-8');
   db.exec(schema);
 
+  // Run migrations for existing databases
+  runMigrations(db);
+
   return db;
+}
+
+/**
+ * Run database migrations for schema updates
+ */
+function runMigrations(database: Database.Database): void {
+  // Check columns in tracked_markets
+  const columns = database.prepare("PRAGMA table_info(tracked_markets)").all() as { name: string }[];
+
+  // Add end_date column if missing
+  if (!columns.some(col => col.name === 'end_date')) {
+    database.exec('ALTER TABLE tracked_markets ADD COLUMN end_date INTEGER');
+  }
+
+  // Add last_opportunity_at column if missing
+  if (!columns.some(col => col.name === 'last_opportunity_at')) {
+    database.exec('ALTER TABLE tracked_markets ADD COLUMN last_opportunity_at INTEGER');
+  }
+
+  // Add has_liquidity column if missing
+  if (!columns.some(col => col.name === 'has_liquidity')) {
+    database.exec('ALTER TABLE tracked_markets ADD COLUMN has_liquidity INTEGER DEFAULT 0');
+  }
+
+  // Add start_date column if missing
+  if (!columns.some(col => col.name === 'start_date')) {
+    database.exec('ALTER TABLE tracked_markets ADD COLUMN start_date INTEGER');
+  }
 }
 
 // Callback to clear prepared statements cache (set by queries.ts)
