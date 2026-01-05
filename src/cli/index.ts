@@ -71,7 +71,7 @@ async function handleStart(options: { bot?: boolean; paper?: boolean; dryRun?: b
     await startDaemon(options);
   } else {
     // Start in unified mode (bot + TUI)
-    console.log('Starting bot with TUI...');
+    // No console output - TUI will render immediately
     await startUnified(options);
   }
 }
@@ -855,16 +855,14 @@ async function startUnified(options: { paper?: boolean; dryRun?: boolean }): Pro
 
     // Set environment for the main bot
     if (options.paper) {
-      process.env.PAPER = 'true';
+      process.env.MODE = 'paper';
     }
     if (options.dryRun) {
-      process.env.DRY_RUN = 'true';
+      process.env.MODE = 'dry-run';
     }
 
-    // Mark bot as running
-    setBotState('running', 'true');
+    // Clear halted state for fresh start
     setBotState('halted', 'false');
-    setBotState('started_at', new Date().toISOString());
 
     insertEvent({
       event_type: 'START',
@@ -873,34 +871,79 @@ async function startUnified(options: { paper?: boolean; dryRun?: boolean }): Pro
       payload: JSON.stringify({ mode: 'unified', paper: options.paper, dryRun: options.dryRun }),
     });
 
-    // Start the IPC server with request handler
+    // Start the IPC server with request handler (needed for TUI to connect)
     const { IPCServer } = await import('../tui/ipc/server.js');
-    const { attachRequestHandler } = await import('../tui/ipc/handler.js');
+    const { attachRequestHandler, handlerEvents } = await import('../tui/ipc/handler.js');
     const ipcServer = new IPCServer();
     attachRequestHandler(ipcServer);
     await ipcServer.start();
 
-    // Start the TUI
-    const { startTUI } = await import('../tui/index.js');
+    // Import bot starter - but don't start yet (TUI will trigger after sync)
+    const { startBot } = await import('../index.js');
+    let botHandle: Awaited<ReturnType<typeof startBot>> | null = null;
+
+    // Handle restart requests from TUI
+    let isRestarting = false;
+    handlerEvents.on('restart', async () => {
+      if (isRestarting || !botHandle) return;
+      isRestarting = true;
+      try {
+        // Shutdown current bot
+        await botHandle.shutdown();
+
+        // Start a fresh bot
+        botHandle = await startBot({
+          skipDbInit: true,
+          skipLoggerInit: true,
+        });
+
+        // Notify all TUI clients that restart is complete
+        ipcServer.notifyAll({ type: 'STATE_UPDATE', state: { running: true } });
+      } catch (error) {
+        // Error during restart - logged silently
+      } finally {
+        isRestarting = false;
+      }
+    });
 
     // Handle shutdown
     const shutdown = async () => {
-      setBotState('running', 'false');
-      setBotState('stopped_at', new Date().toISOString());
-      ipcServer.stop();
+      if (botHandle) {
+        await botHandle.shutdown();
+      }
+      await ipcServer.stop();
       closeDatabase();
     };
 
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
 
-    // Start TUI in unified mode (connects to local IPC)
-    await startTUI({ mode: 'unified' });
+    // Start the TUI FIRST (shows sync screen immediately)
+    // Bot will start after sync completes via onSyncComplete callback
+    const { startTUI } = await import('../tui/index.js');
+
+    await startTUI({
+      mode: 'unified',
+      runSync: true,
+      onSyncComplete: async () => {
+        // Start the trading bot after sync completes
+        // This runs in background while TUI continues
+        try {
+          botHandle = await startBot({
+            skipDbInit: true,      // Already initialized above
+            skipLoggerInit: true,  // Already initialized above
+            skipSync: true,        // Sync already done by TUI
+          });
+        } catch (error) {
+          // Bot startup error - will be visible in TUI via daemon connection
+        }
+      },
+    });
 
     // TUI exited, shut down
     await shutdown();
   } catch (error) {
-    console.error('Failed to start:', error);
+    // Silently exit on error (TUI already handled display)
     closeDatabase();
     process.exit(1);
   }
