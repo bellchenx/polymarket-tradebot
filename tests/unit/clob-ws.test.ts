@@ -135,7 +135,7 @@ describe('ClobWSClient', () => {
       const { parseWSMessage } = await import('../../src/clients/types.js');
 
       const bookMessage = {
-        type: 'book',
+        event_type: 'book',
         asset_id: 'test-token-123',
         market: 'test-market',
         hash: 'abc123',
@@ -146,36 +146,39 @@ describe('ClobWSClient', () => {
 
       const parsed = parseWSMessage(bookMessage);
       expect(parsed).not.toBeNull();
-      expect(parsed?.type).toBe('book');
+      expect(parsed?.event_type).toBe('book');
     });
 
     it('should parse valid price_change message', async () => {
       const { parseWSMessage } = await import('../../src/clients/types.js');
 
       const priceChangeMessage = {
-        type: 'price_change',
-        asset_id: 'test-token-123',
+        event_type: 'price_change',
         market: 'test-market',
-        changes: [
+        timestamp: new Date().toISOString(),
+        price_changes: [
           {
             asset_id: 'test-token-123',
             price: '0.55',
             side: 'BUY',
             size: '100',
+            hash: 'abc123',
+            best_bid: '0.50',
+            best_ask: '0.55',
           },
         ],
       };
 
       const parsed = parseWSMessage(priceChangeMessage);
       expect(parsed).not.toBeNull();
-      expect(parsed?.type).toBe('price_change');
+      expect(parsed?.event_type).toBe('price_change');
     });
 
     it('should parse valid tick_size_change message', async () => {
       const { parseWSMessage } = await import('../../src/clients/types.js');
 
       const tickSizeMessage = {
-        type: 'tick_size_change',
+        event_type: 'tick_size_change',
         asset_id: 'test-token-123',
         market: 'test-market',
         old_tick_size: '0.01',
@@ -185,32 +188,32 @@ describe('ClobWSClient', () => {
 
       const parsed = parseWSMessage(tickSizeMessage);
       expect(parsed).not.toBeNull();
-      expect(parsed?.type).toBe('tick_size_change');
+      expect(parsed?.event_type).toBe('tick_size_change');
     });
 
     it('should parse connected message', async () => {
       const { parseWSMessage } = await import('../../src/clients/types.js');
 
       const connectedMessage = {
-        type: 'connected',
+        event_type: 'connected',
       };
 
       const parsed = parseWSMessage(connectedMessage);
       expect(parsed).not.toBeNull();
-      expect(parsed?.type).toBe('connected');
+      expect(parsed?.event_type).toBe('connected');
     });
 
     it('should parse error message', async () => {
       const { parseWSMessage } = await import('../../src/clients/types.js');
 
       const errorMessage = {
-        type: 'error',
+        event_type: 'error',
         message: 'Test error',
       };
 
       const parsed = parseWSMessage(errorMessage);
       expect(parsed).not.toBeNull();
-      expect(parsed?.type).toBe('error');
+      expect(parsed?.event_type).toBe('error');
     });
 
     it('should return null for invalid message', async () => {
@@ -246,10 +249,17 @@ describe('WebSocket Message Types', () => {
     const types = await import('../../src/clients/types.js');
     const priceMsg: import('../../src/clients/types.js').WSPriceChangeMessage = {
       event_type: 'price_change',
-      asset_id: 'test',
       market: 'test-market',
-      price: '0.50',
       timestamp: new Date().toISOString(),
+      price_changes: [{
+        asset_id: 'test',
+        price: '0.50',
+        side: 'BUY',
+        size: '100',
+        hash: 'abc123',
+        best_bid: '0.49',
+        best_ask: '0.51',
+      }],
     };
     expect(priceMsg.event_type).toBe('price_change');
   });
@@ -257,16 +267,15 @@ describe('WebSocket Message Types', () => {
   it('should export WSOrderMessage type', async () => {
     const types = await import('../../src/clients/types.js');
     const orderMsg: import('../../src/clients/types.js').WSOrderMessage = {
-      type: 'order_placed',
+      event_type: 'order_placed',
       order_id: 'order-123',
       market: 'test-market',
-      asset_id: 'test-token',
       side: 'BUY',
       price: '0.50',
       size: '100',
       timestamp: new Date().toISOString(),
     };
-    expect(orderMsg.type).toBe('order_placed');
+    expect(orderMsg.event_type).toBe('order_placed');
   });
 });
 

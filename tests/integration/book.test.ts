@@ -124,11 +124,10 @@ describe('OrderBookManager', () => {
     it('should update existing levels', () => {
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'token-1',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [
-          { price: '0.45', size: '150', side: 'BUY' },
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'token-1', price: '0.45', size: '150', side: 'BUY', hash: 'h1', best_bid: '0.45', best_ask: '0.50' },
         ],
       };
 
@@ -141,11 +140,10 @@ describe('OrderBookManager', () => {
     it('should add new levels', () => {
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'token-1',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [
-          { price: '0.46', size: '50', side: 'BUY' },
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'token-1', price: '0.46', size: '50', side: 'BUY', hash: 'h1', best_bid: '0.46', best_ask: '0.50' },
         ],
       };
 
@@ -159,11 +157,10 @@ describe('OrderBookManager', () => {
     it('should remove levels with zero size', () => {
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'token-1',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [
-          { price: '0.45', size: '0', side: 'BUY' },
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'token-1', price: '0.45', size: '0', side: 'BUY', hash: 'h1', best_bid: '0.44', best_ask: '0.50' },
         ],
       };
 
@@ -177,13 +174,12 @@ describe('OrderBookManager', () => {
     it('should handle multiple changes in one delta', () => {
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'token-1',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [
-          { price: '0.45', size: '0', side: 'BUY' }, // Remove
-          { price: '0.46', size: '100', side: 'BUY' }, // Add
-          { price: '0.50', size: '150', side: 'SELL' }, // Update
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'token-1', price: '0.45', size: '0', side: 'BUY', hash: 'h1', best_bid: '0.46', best_ask: '0.50' }, // Remove
+          { asset_id: 'token-1', price: '0.46', size: '100', side: 'BUY', hash: 'h2', best_bid: '0.46', best_ask: '0.50' }, // Add
+          { asset_id: 'token-1', price: '0.50', size: '150', side: 'SELL', hash: 'h3', best_bid: '0.46', best_ask: '0.50' }, // Update
         ],
       };
 
@@ -198,11 +194,10 @@ describe('OrderBookManager', () => {
     it('should ignore delta for unknown book', () => {
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'unknown-token',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [
-          { price: '0.45', size: '150', side: 'BUY' },
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'unknown-token', price: '0.45', size: '150', side: 'BUY', hash: 'h1', best_bid: '0.45', best_ask: '0.50' },
         ],
       };
 
@@ -302,10 +297,11 @@ describe('OrderBookManager', () => {
       // Update to create arb opportunity
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'yes-token',
         market: 'market-1',
-        hash: 'hash-3',
-        changes: [{ price: '0.45', size: '100', side: 'SELL' }], // Lower ask
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'yes-token', price: '0.45', size: '100', side: 'SELL', hash: 'h1', best_bid: '0.44', best_ask: '0.45' }, // Lower ask
+        ],
       };
       manager.applyDelta(delta);
 
@@ -522,10 +518,11 @@ describe('OrderBookManager', () => {
 
       const delta: WSPriceChangeMessage = {
         event_type: 'price_change',
-        asset_id: 'token-1',
         market: 'market-1',
-        hash: 'hash-2',
-        changes: [{ price: '0.45', size: '150', side: 'BUY' }],
+        timestamp: new Date().toISOString(),
+        price_changes: [
+          { asset_id: 'token-1', price: '0.45', size: '150', side: 'BUY', hash: 'h1', best_bid: '0.45', best_ask: '0.50' },
+        ],
       };
       manager.applyDelta(delta);
 

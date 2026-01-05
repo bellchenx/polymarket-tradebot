@@ -80,7 +80,7 @@ function generateBookSnapshot(assetId: string, levels: number = 50): WSBookMessa
   }
 
   return {
-    type: 'book',
+    event_type: 'book',
     asset_id: assetId,
     market: `market_${assetId}`,
     timestamp: new Date().toISOString(),
@@ -95,26 +95,29 @@ function generateBookSnapshot(assetId: string, levels: number = 50): WSBookMessa
  * Uses seeded RNG for reproducible benchmarks.
  */
 function generatePriceChange(assetId: string, numChanges: number = 5): WSPriceChangeMessage {
-  const changes: WSPriceChangeMessage['changes'] = [];
+  const price_changes: WSPriceChangeMessage['price_changes'] = [];
 
   for (let i = 0; i < numChanges; i++) {
     const side = rng.random() > 0.5 ? 'BUY' : 'SELL';
     const price = (rng.random() * 0.8 + 0.1).toFixed(2);
     const size = rng.random() > 0.2 ? (rng.random() * 500).toFixed(2) : '0'; // 20% chance of removal
 
-    changes.push({
+    price_changes.push({
+      asset_id: assetId,
       price,
       size,
       side,
+      hash: `hash_${i}`,
+      best_bid: (parseFloat(price) - 0.01).toFixed(2),
+      best_ask: (parseFloat(price) + 0.01).toFixed(2),
     });
   }
 
   return {
-    type: 'price_change',
-    asset_id: assetId,
+    event_type: 'price_change',
     market: `market_${assetId}`,
     timestamp: new Date().toISOString(),
-    changes,
+    price_changes,
   };
 }
 
