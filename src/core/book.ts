@@ -119,69 +119,80 @@ export class OrderBookManager extends EventEmitter {
 
   /**
    * Apply incremental price changes
+   * Note: price_change messages have asset_id inside each price_changes item, not at top level
    */
   applyDelta(message: WSPriceChangeMessage): void {
     const start = process.hrtime.bigint();
 
-    const book = this.books.get(message.asset_id);
-    if (!book) {
-      this.logger.warn({ assetId: message.asset_id }, 'Received delta for unknown book');
-      return;
+    // Group changes by asset_id since one message can contain changes for multiple assets
+    const changesByAsset = new Map<string, typeof message.price_changes>();
+    for (const change of message.price_changes) {
+      const existing = changesByAsset.get(change.asset_id) ?? [];
+      existing.push(change);
+      changesByAsset.set(change.asset_id, existing);
     }
 
-    let hasBestBidUpdate = false;
-    let hasBestAskUpdate = false;
-
-    for (const change of message.changes) {
-      const priceStr = change.price;
-      const priceNum = parseFloat(priceStr);
-      const size = parseFloat(change.size);
-      const side = change.side;
-
-      // Skip invalid price/size values
-      if (isNaN(priceNum) || isNaN(size) || priceNum < 0 || priceNum > 1) {
+    // Process changes for each asset
+    for (const [assetId, changes] of changesByAsset) {
+      const book = this.books.get(assetId);
+      if (!book) {
+        this.logger.warn({ assetId }, 'Received delta for unknown book');
         continue;
       }
 
-      const map = side === 'BUY' ? book.bids : book.asks;
+      let hasBestBidUpdate = false;
+      let hasBestAskUpdate = false;
 
-      if (size === 0) {
-        map.delete(priceStr);
-      } else {
-        map.set(priceStr, size);
+      for (const change of changes) {
+        const priceStr = change.price;
+        const priceNum = parseFloat(priceStr);
+        const size = parseFloat(change.size);
+        const side = change.side;
+
+        // Skip invalid price/size values
+        if (isNaN(priceNum) || isNaN(size) || priceNum < 0 || priceNum > 1) {
+          continue;
+        }
+
+        const map = side === 'BUY' ? book.bids : book.asks;
+
+        if (size === 0) {
+          map.delete(priceStr);
+        } else {
+          map.set(priceStr, size);
+        }
+
+        // Update best bid/ask from the change (always provided in new schema)
+        if (change.best_bid) {
+          hasBestBidUpdate = true;
+          const bestBidPrice = parseFloat(change.best_bid);
+          const bestBidSize = book.bids.get(change.best_bid) ?? 0;
+          book.bestBid = bestBidSize > 0 ? { price: bestBidPrice, size: bestBidSize } : null;
+        }
+
+        if (change.best_ask) {
+          hasBestAskUpdate = true;
+          const bestAskPrice = parseFloat(change.best_ask);
+          const bestAskSize = book.asks.get(change.best_ask) ?? 0;
+          book.bestAsk = bestAskSize > 0 ? { price: bestAskPrice, size: bestAskSize } : null;
+        }
       }
 
-      // Update best bid/ask if provided in new schema
-      if (change.best_bid !== undefined) {
-        hasBestBidUpdate = true;
-        const bestBidPrice = parseFloat(change.best_bid);
-        const bestBidSize = book.bids.get(change.best_bid) ?? 0;
-        book.bestBid = bestBidSize > 0 ? { price: bestBidPrice, size: bestBidSize } : null;
+      // Recalculate best bid/ask if not provided in any change
+      if (!hasBestBidUpdate) {
+        book.bestBid = this.findBestLevel(book.bids, 'bid');
+      }
+      if (!hasBestAskUpdate) {
+        book.bestAsk = this.findBestLevel(book.asks, 'ask');
       }
 
-      if (change.best_ask !== undefined) {
-        hasBestAskUpdate = true;
-        const bestAskPrice = parseFloat(change.best_ask);
-        const bestAskSize = book.asks.get(change.best_ask) ?? 0;
-        book.bestAsk = bestAskSize > 0 ? { price: bestAskPrice, size: bestAskSize } : null;
-      }
+      book.timestamp = Date.now();
+      this.emit('book:updated', assetId);
     }
-
-    // Recalculate best bid/ask if not provided in any change
-    if (!hasBestBidUpdate) {
-      book.bestBid = this.findBestLevel(book.bids, 'bid');
-    }
-    if (!hasBestAskUpdate) {
-      book.bestAsk = this.findBestLevel(book.asks, 'ask');
-    }
-
-    book.timestamp = Date.now();
 
     // Record performance metrics
     metrics.histogram(METRIC_NAMES.BOOK_APPLY_DELTA).recordDuration(start);
     metrics.inc(METRIC_NAMES.BOOK_DELTAS_RECEIVED);
-
-    this.emit('book:updated', message.asset_id);
   }
 
   private findBestLevel(
