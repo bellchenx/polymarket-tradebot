@@ -42,6 +42,12 @@ const envSchema = z.object({
     maxSharesPerTrade: z.number().positive().default(1000),
     // Maximum markets to track (for performance)
     maxMarketsToTrack: z.number().positive().default(50),
+    // Market filtering: 'all' = no filter, 'new' = recently created, 'ending' = ending soon, 'both' = new OR ending
+    marketFilterMode: z.enum(['all', 'new', 'ending', 'both']).default('all'),
+    // Markets created within X minutes (for 'new' or 'both' filter mode)
+    marketNewWithinMins: z.number().positive().default(10080), // 7 days
+    // Markets ending within X minutes (for 'ending' or 'both' filter mode)
+    marketEndingSoonMins: z.number().positive().default(10080), // 7 days
   }),
 
   // Risk Limits
@@ -95,6 +101,9 @@ function parseEnv(): Config {
       depthUsageRatio: parseFloat(process.env.STRATEGY_DEPTH_USAGE_RATIO ?? '0.8'),
       maxSharesPerTrade: parseFloat(process.env.STRATEGY_MAX_SHARES_PER_TRADE ?? '1000'),
       maxMarketsToTrack: parseInt(process.env.STRATEGY_MAX_MARKETS ?? '50', 10),
+      marketFilterMode: (process.env.STRATEGY_MARKET_FILTER ?? 'all') as Config['strategy']['marketFilterMode'],
+      marketNewWithinMins: parseInt(process.env.STRATEGY_MARKET_NEW_WITHIN_MINS ?? '10080', 10), // 7 days
+      marketEndingSoonMins: parseInt(process.env.STRATEGY_MARKET_ENDING_SOON_MINS ?? '10080', 10), // 7 days
     },
     risk: {
       maxDailyLoss: parseFloat(process.env.RISK_MAX_DAILY_LOSS ?? '200'),
