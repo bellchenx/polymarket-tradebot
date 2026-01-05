@@ -121,6 +121,8 @@ export interface MetricsSnapshot {
   histograms: Record<string, HistogramStats>;
   counters: Record<string, number>;
   gauges: Record<string, number>;
+  // Optional debug data
+  wsInvalidSamples?: string[];
 }
 
 class MetricsRegistry {
@@ -479,6 +481,7 @@ export const METRIC_NAMES = {
   BOOK_DELTAS_RECEIVED: 'book.deltas_received',
   WS_MESSAGES_RECEIVED: 'ws.messages_received',
   WS_MESSAGES_INVALID: 'ws.messages_invalid',
+  WS_MARKET_UPDATES: 'ws.market_updates',
   SIGNALS_GENERATED: 'strategy.signals_generated',
   ORDERS_PLACED: 'execution.orders_placed',
 
