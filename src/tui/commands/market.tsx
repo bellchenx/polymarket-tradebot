@@ -19,6 +19,8 @@ import { syncMarketsFromGamma } from '../../core/market-sync.js';
 
 import type { CommandHandler } from './index.js';
 import type { GammaMarket, OrderBook } from '../../clients/types.js';
+import type { UseDaemonResult } from '../state/useDaemon.js';
+import type { CushionData } from '../ipc/protocol.js';
 
 // Helper functions
 function formatNumber(num: number): string {
@@ -921,8 +923,169 @@ async function syncMarketsCommand(withinDays?: number): Promise<{ output: React.
   return { output };
 }
 
+// Cushion analysis (moved from /status cushion)
+function formatPctPrecise(value: number, showSign: boolean = false): string {
+  const pct = value * 100;
+  const prefix = showSign && pct > 0 ? '+' : '';
+  return `${prefix}${pct.toFixed(4)}%`;
+}
+
+async function showCushions(daemon: UseDaemonResult): Promise<{ output: React.ReactNode; error?: boolean }> {
+  if (!daemon.isConnected) {
+    return {
+      output: (
+        <Text color={colors.textMuted}>
+          Not connected to daemon. Use 'stquant --bot' to start the bot server.
+        </Text>
+      ),
+    };
+  }
+
+  try {
+    const result = await daemon.getCushions();
+
+    if (!result) {
+      return {
+        output: <Text color={colors.error}>Failed to get cushion data</Text>,
+        error: true,
+      };
+    }
+
+    const { cushions, feeRate, cushionMin } = result;
+
+    if (cushions.length === 0) {
+      return {
+        output: (
+          <Box flexDirection="column">
+            <Text bold color={colors.primary}>CUSHION ANALYSIS</Text>
+            <Text color={colors.textMuted}>No tracked markets</Text>
+          </Box>
+        ),
+      };
+    }
+
+    // Separate markets with data from those without
+    const withData = cushions.filter(c => c.combinedAsk > 0);
+    const withoutData = cushions.length - withData.length;
+
+    // Sort markets with data by effective cushion descending (best opportunities first)
+    const sorted = [...withData].sort((a, b) => b.effectiveCushion - a.effectiveCushion);
+
+    // Count markets meeting threshold
+    const meetingThreshold = withData.filter(c => c.meetsThreshold).length;
+
+    // Find best opportunity (from markets with data only)
+    const best = sorted[0];
+
+    return {
+      output: (
+        <Box flexDirection="column" borderStyle="round" borderColor={colors.border} paddingX={2} paddingY={1}>
+          <Box flexDirection="row" marginBottom={1}>
+            <Text bold color={colors.primary}>CUSHION ANALYSIS</Text>
+            <Text color={colors.textDim}>  (Fee: {formatPctPrecise(feeRate)}, Min: {formatPctPrecise(cushionMin)})</Text>
+          </Box>
+
+          {/* Summary */}
+          <Box marginBottom={1}>
+            <Text color={colors.textMuted}>Tracked: </Text>
+            <Text color={colors.text}>{cushions.length}</Text>
+            <Text color={colors.textDim}>  |  </Text>
+            <Text color={colors.textMuted}>With book data: </Text>
+            <Text color={withData.length > 0 ? colors.text : colors.warning}>{withData.length}</Text>
+            <Text color={colors.textDim}>  |  </Text>
+            <Text color={colors.textMuted}>Meeting threshold: </Text>
+            <Text color={meetingThreshold > 0 ? colors.success : colors.textMuted}>{meetingThreshold}</Text>
+          </Box>
+
+          {/* Best opportunity */}
+          {best && best.combinedAsk > 0 && (
+            <Box flexDirection="column" marginBottom={1}>
+              <Text bold color={colors.accent}>BEST OPPORTUNITY</Text>
+              <Box>
+                <Text color={colors.textMuted}>  </Text>
+                <Text color={colors.text}>{best.slug.length > 40 ? best.slug.slice(0, 37) + '...' : best.slug}</Text>
+              </Box>
+              <Box>
+                <Text color={colors.textMuted}>  YES: </Text>
+                <Text color={colors.error}>{formatPctPrecise(best.yesAsk)}</Text>
+                <Text color={colors.textMuted}> + NO: </Text>
+                <Text color={colors.error}>{formatPctPrecise(best.noAsk)}</Text>
+                <Text color={colors.textMuted}> = </Text>
+                <Text bold>{formatPctPrecise(best.combinedAsk)}</Text>
+              </Box>
+              <Box>
+                <Text color={colors.textMuted}>  Cushion: </Text>
+                <Text color={best.cushion > 0 ? colors.success : colors.textMuted}>{formatPctPrecise(best.cushion, true)}</Text>
+                <Text color={colors.textMuted}> → Effective: </Text>
+                <Text color={best.meetsThreshold ? colors.success : colors.warning} bold>
+                  {formatPctPrecise(best.effectiveCushion, true)}
+                </Text>
+                <Text color={colors.textMuted}> </Text>
+                <Text color={best.meetsThreshold ? colors.success : colors.textMuted}>
+                  {best.meetsThreshold ? '✓ SIGNAL' : '✗ NO SIGNAL'}
+                </Text>
+              </Box>
+            </Box>
+          )}
+
+          {/* Top 5 markets table */}
+          <Box flexDirection="column">
+            <Text bold color={colors.accent}>TOP 5 MARKETS</Text>
+            {sorted.length === 0 ? (
+              <Text color={colors.textMuted}>  No markets with order book data yet ({withoutData} awaiting data)</Text>
+            ) : (
+              <>
+                <Box>
+                  <Text color={colors.textMuted}>{'  Slug'.padEnd(35)}</Text>
+                  <Text color={colors.textMuted}>{'Y+N'.padStart(12)}</Text>
+                  <Text color={colors.textMuted}>{'Cushion'.padStart(14)}</Text>
+                  <Text color={colors.textMuted}>{'Effect'.padStart(14)}</Text>
+                  <Text color={colors.textMuted}>{'  '}</Text>
+                </Box>
+                {sorted.slice(0, 5).map((c: CushionData) => {
+                  const slug = c.slug.length > 32 ? c.slug.slice(0, 29) + '...' : c.slug;
+                  return (
+                    <Box key={c.marketId}>
+                      <Text color={colors.textMuted}>  </Text>
+                      <Text color={colors.text}>{slug.padEnd(33)}</Text>
+                      <Text color={colors.text}>
+                        {formatPctPrecise(c.combinedAsk).padStart(12)}
+                      </Text>
+                      <Text color={c.cushion > 0 ? colors.success : colors.textMuted}>
+                        {formatPctPrecise(c.cushion, true).padStart(14)}
+                      </Text>
+                      <Text color={c.meetsThreshold ? colors.success : colors.warning}>
+                        {formatPctPrecise(c.effectiveCushion, true).padStart(14)}
+                      </Text>
+                      <Text color={c.meetsThreshold ? colors.success : colors.textDim}>
+                        {c.meetsThreshold ? '  ✓' : ''}
+                      </Text>
+                    </Box>
+                  );
+                })}
+              </>
+            )}
+          </Box>
+
+          {/* Explanation */}
+          <Box marginTop={1}>
+            <Text color={colors.textDim}>
+              Signal requires: Effective cushion ≥ {formatPctPrecise(cushionMin)} (Combined ask ≤ {formatPctPrecise(1 - cushionMin - feeRate)})
+            </Text>
+          </Box>
+        </Box>
+      ),
+    };
+  } catch (error) {
+    return {
+      output: <Text color={colors.error}>Error: {error instanceof Error ? error.message : 'Unknown error'}</Text>,
+      error: true,
+    };
+  }
+}
+
 // Main command handler
-export const marketCommand: CommandHandler = async (args, _context) => {
+export const marketCommand: CommandHandler = async (args, context) => {
   // Parse --all / -a flag
   const { cleanArgs, includeAll } = parseFlags(args);
   const subCommand = cleanArgs[0]?.toLowerCase();
@@ -934,6 +1097,11 @@ export const marketCommand: CommandHandler = async (args, _context) => {
 
   try {
     switch (subCommand) {
+      case 'cushion':
+      case 'c':
+        // Cushion analysis (moved from /status cushion)
+        return showCushions(context.daemon);
+
       case 'show':
       case 's':
         if (!cleanArgs[1]) {
@@ -1019,7 +1187,7 @@ export const marketCommand: CommandHandler = async (args, _context) => {
           output: (
             <Box flexDirection="column">
               <Text>Unknown subcommand: {subCommand}</Text>
-              <Text color={colors.textMuted}>Available: show, search, book, top, new, ending, overview, tracked, sync, scan</Text>
+              <Text color={colors.textMuted}>Available: cushion, show, search, book, top, new, ending, overview, tracked, sync, scan</Text>
               <Text color={colors.textMuted}>Use --all or -a to include closed markets</Text>
             </Box>
           ),
