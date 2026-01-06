@@ -25,6 +25,20 @@ export interface UseDaemonOptions {
   reconnectInterval?: number; // ms
 }
 
+export interface BotInfo {
+  botId: string;
+  strategyType: string;
+  status: string;
+  config: {
+    paper?: boolean;
+    actorPolicy?: string;
+    parameters?: Record<string, unknown>;
+  };
+  startedAt?: number;
+  stoppedAt?: number;
+  error?: string;
+}
+
 export interface UseDaemonResult {
   // Connection state
   isConnected: boolean;
@@ -40,6 +54,13 @@ export interface UseDaemonResult {
   addMarket: (tag: string) => Promise<void>;
   removeMarket: (marketId: string) => Promise<void>;
   closePosition: (marketId: string, outcome: 'YES' | 'NO') => Promise<void>;
+
+  // Bot management
+  listBots: () => Promise<BotInfo[]>;
+  getBot: (botId: string) => Promise<BotInfo | null>;
+  startBot: (botId: string) => Promise<void>;
+  stopBot: (botId: string, reason?: string) => Promise<void>;
+  deleteBot: (botId: string) => Promise<void>;
 
   // Subscriptions
   subscribe: (channel: IPCChannel) => Promise<void>;
@@ -364,6 +385,48 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     return null;
   }, [sendRequest]);
 
+  // Bot management methods
+  const listBots = useCallback(async (): Promise<BotInfo[]> => {
+    const response = await sendRequest({ type: 'LIST_BOTS' });
+    if (response.type === 'BOT_LIST') {
+      return response.bots as BotInfo[];
+    } else if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+    return [];
+  }, [sendRequest]);
+
+  const getBot = useCallback(async (botId: string): Promise<BotInfo | null> => {
+    const response = await sendRequest({ type: 'GET_BOT', botId });
+    if (response.type === 'BOT_INFO') {
+      return response.bot as BotInfo;
+    } else if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+    return null;
+  }, [sendRequest]);
+
+  const startBot = useCallback(async (botId: string): Promise<void> => {
+    const response = await sendRequest({ type: 'START_BOT', botId });
+    if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+  }, [sendRequest]);
+
+  const stopBot = useCallback(async (botId: string, reason?: string): Promise<void> => {
+    const response = await sendRequest({ type: 'STOP_BOT', botId, reason });
+    if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+  }, [sendRequest]);
+
+  const deleteBot = useCallback(async (botId: string): Promise<void> => {
+    const response = await sendRequest({ type: 'UNREGISTER_BOT', botId });
+    if (response.type === 'ERROR') {
+      throw new Error(response.message);
+    }
+  }, [sendRequest]);
+
   return {
     isConnected: state.connectionStatus === 'connected',
     connect,
@@ -376,6 +439,11 @@ export function useDaemon(options: UseDaemonOptions = {}): UseDaemonResult {
     addMarket,
     removeMarket,
     closePosition,
+    listBots,
+    getBot,
+    startBot,
+    stopBot,
+    deleteBot,
     subscribe,
     unsubscribe,
     refreshState,
