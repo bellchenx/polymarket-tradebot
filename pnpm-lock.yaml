@@ -66,8 +66,8 @@ importers:
         specifier: ^2.43.4
         version: 2.43.4(typescript@5.9.3)(zod@4.6.6)
       ws:
-        specifier: ^8.18.3
-        version: 8.18.3
+        specifier: ^8.23.0
+        version: 8.23.2
       zod:
         specifier: ^4.6.6
         version: 4.6.6
@@ -1812,6 +1812,18 @@ packages:
       utf-8-validate:
         optional: true
 
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
   yoga-layout@3.2.1:
     resolution: {integrity: sha512-0LPOt3AxKqMdFBZA3HBAt/t/8vIKq7VaQYbuA8WxCgung+p9TVyKRYdpvCb80HcdTN2NkbIKbhNwKUfm3tQywQ==}
 
@@ -3090,7 +3102,7 @@ snapshots:
       type-fest: 4.41.0
       widest-line: 5.0.0
       wrap-ansi: 9.0.2
-      ws: 8.18.3
+      ws: 8.23.2
       yoga-layout: 3.2.1
     optionalDependencies:
       '@types/react': 18.3.27
@@ -3626,6 +3638,8 @@ snapshots:
   ws@8.17.1: {}
 
   ws@8.18.3: {}
+
+  ws@8.23.2: {}
 
   yoga-layout@3.2.1: {}
 
